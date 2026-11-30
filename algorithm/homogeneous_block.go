@@ -24,9 +24,7 @@ import (
 type HomogeneousBlockSolver struct {
 	constraints []constraint.PlacementConstraint
 	modes       []blockMode
-	// nodeLimit replaces the configuration's containerPlanNodeLimit when set: fast and
-	// balanced leave that at one, which would stop the lattice enumeration before its first
-	// block, so the block start they add carries its own bound.
+	// nodeLimit replaces the lattice node bound when set (see latticeNodeLimit).
 	nodeLimit *int64
 }
 
@@ -60,19 +58,14 @@ func (s *HomogeneousBlockSolver) PackOne(container *domain.Container, sequence i
 		return NewExtremePointSolver(s.constraints, DefaultCandidateScorer{}).PackOne(container, sequence, items, cfg,
 			stats, deadline)
 	}
-	nodeLimit := cfg.ContainerPlanNodeLimit()
-	if s.nodeLimit != nil {
-		nodeLimit = *s.nodeLimit
-	}
+	nodeLimit := s.latticeNodeLimit(cfg)
 	byVolume := ranksByVolume(cfg)
 	var best *SingleContainerSolution
-	reached := false
 	// Group enumerations are pure arithmetic, so the second mode and every later round reuse
 	// them (see blockLattice).
 	lattices := map[latticeKey]latticeSummary{}
 	for _, mode := range s.modes {
 		if deadline.Expired() {
-			reached = true
 			break
 		}
 		solution := packBlocks(container, sequence, items, cfg, stats, deadline, mode, nodeLimit, lattices)
@@ -80,17 +73,32 @@ func (s *HomogeneousBlockSolver) PackOne(container *domain.Container, sequence i
 			solution = blockLookahead(container, sequence, items, cfg, stats, deadline, mode,
 				nodeLimit*blockLookaheadNodeFactor, lattices, solution)
 		}
-		reached = reached || solution.TimeLimitReached
 		if best == nil || blockSolutionKey(solution, byVolume).Compare(blockSolutionKey(*best, byVolume)) < 0 {
 			kept := solution
 			best = &kept
 		}
 	}
+	// Only the deadline or the effort budget marks the answer as stopped by a limit: the node
+	// limit is a search bound, and the answer it leaves is the search's own.
 	if best == nil {
 		return SingleContainerSolution{State: NewContainerState(container, sequence), Unpacked: items,
-			TimeLimitReached: reached}
+			TimeLimitReached: deadline.Stopped()}
 	}
-	return SingleContainerSolution{State: best.State, Unpacked: best.Unpacked, TimeLimitReached: reached}
+	return SingleContainerSolution{State: best.State, Unpacked: best.Unpacked, TimeLimitReached: deadline.Stopped()}
+}
+
+// latticeNodeLimit is the lattice nodes one mode may enumerate: the start's own bound,
+// quality's containerPlanNodeLimit, or blockStartNodeLimit under any other profile. Every
+// profile but quality leaves containerPlanNodeLimit at one, which would stop the enumeration
+// before its first block.
+func (s *HomogeneousBlockSolver) latticeNodeLimit(cfg *config.PackingConfig) int64 {
+	if s.nodeLimit != nil {
+		return *s.nodeLimit
+	}
+	if cfg.Profile() == config.Quality {
+		return cfg.ContainerPlanNodeLimit()
+	}
+	return blockStartNodeLimit
 }
 
 func (s *HomogeneousBlockSolver) supports(container *domain.Container, items []domain.ItemInstance,
@@ -228,14 +236,35 @@ func (s blockSearch) copy() blockSearch {
 	return blockSearch{s.state.Copy(), s.spaces, s.remaining.copy(), s.forms}
 }
 
-// commit places every member of chosen and removes its box from the free spaces.
-func (s *blockSearch) commit(chosen *block, cfg *config.PackingConfig, stats *SearchStats) {
+// commit places the members of chosen the effort budget has room for and, when that is all
+// of them, removes the block from the free spaces; false when the budget stopped it.
+func (s *blockSearch) commit(chosen *block, cfg *config.PackingConfig, stats *SearchStats, deadline *Deadline) bool {
+	members := committableMembers(chosen, stats, deadline)
 	available := s.remaining.instances[chosen.itemID]
-	s.remaining.instances[chosen.itemID] = available[chosen.count:]
-	commitBlock(s.state, chosen, available[:chosen.count], cfg, stats)
+	s.remaining.instances[chosen.itemID] = available[members:]
+	commitBlock(s.state, chosen, available[:members], cfg, stats)
+	if members < chosen.count {
+		deadline.EffortStops()
+		return false
+	}
 	blockDimensions := domain.MustDimensions(chosen.nx*chosen.envelope.Length().Ticks(),
 		chosen.ny*chosen.envelope.Width().Ticks(), chosen.nz*chosen.envelope.Height().Ticks())
 	s.spaces = SubtractAll(s.spaces, []domain.Box{domain.NewBox(chosen.space.Origin, blockDimensions)}, stats)
+	return true
+}
+
+// committableMembers is how many of chosen's members the effort budget has room for: each is
+// one counted candidate and placement, so a counter never passes its limit. O(1).
+func committableMembers(chosen *block, stats *SearchStats, deadline *Deadline) int64 {
+	members := chosen.count
+	attempts, candidates := deadline.placementCeilings(stats)
+	if attempts != nil {
+		members = ints.Min(members, *attempts-stats.PlacementsAttempted)
+	}
+	if candidates != nil {
+		members = ints.Min(members, *candidates-stats.CandidatesEvaluated)
+	}
+	return ints.Max(0, members)
 }
 
 func packBlocks(container *domain.Container, sequence int64, items []domain.ItemInstance, cfg *config.PackingConfig,
@@ -243,7 +272,7 @@ func packBlocks(container *domain.Container, sequence int64, items []domain.Item
 	lattices map[latticeKey]latticeSummary) SingleContainerSolution {
 	round := blockRound{container, cfg, stats, deadline, mode, nodeLimit, lattices, 0}
 	solution := round.complete(newBlockSearch(container, sequence, items, cfg))
-	solution.TimeLimitReached = solution.TimeLimitReached || deadline.Expired()
+	solution.TimeLimitReached = solution.TimeLimitReached || deadline.Stopped()
 	return solution
 }
 
@@ -260,7 +289,10 @@ func (r *blockRound) complete(search blockSearch) SingleContainerSolution {
 		if len(leading) == 0 {
 			break
 		}
-		search.commit(leading[0], r.cfg, r.stats)
+		if !search.commit(leading[0], r.cfg, r.stats, r.deadline) {
+			reached = true
+			break
+		}
 	}
 	return SingleContainerSolution{State: search.state, Unpacked: search.remaining.all(), TimeLimitReached: reached}
 }
@@ -269,7 +301,9 @@ func (r *blockRound) complete(search blockSearch) SingleContainerSolution {
 // search.
 func (r *blockRound) completion(search blockSearch, chosen *block) SingleContainerSolution {
 	trial := search.copy()
-	trial.commit(chosen, r.cfg, r.stats)
+	if !trial.commit(chosen, r.cfg, r.stats, r.deadline) {
+		return SingleContainerSolution{TimeLimitReached: true}
+	}
 	return r.complete(trial)
 }
 
@@ -323,10 +357,12 @@ func blockLookahead(container *domain.Container, sequence int64, items []domain.
 		if chosen.key.Compare(bestKey) < 0 {
 			best, bestKey = chosen.solution, chosen.key
 		}
-		search.commit(chosen.block, cfg, stats)
+		if !search.commit(chosen.block, cfg, stats, deadline) {
+			break
+		}
 	}
 	return SingleContainerSolution{State: best.State, Unpacked: best.Unpacked,
-		TimeLimitReached: best.TimeLimitReached || deadline.Expired()}
+		TimeLimitReached: best.TimeLimitReached || deadline.Stopped()}
 }
 
 type lookaheadChoice struct {
@@ -457,6 +493,7 @@ func (r *blockRound) leading(search blockSearch, leaders int) ([]*block, bool) {
 				if summary.nodes > budget {
 					r.stats.SearchNodesExpanded += budget
 					r.nodes += budget
+					r.deadline.EffortStops()
 					return leading, true
 				}
 				r.nodes += summary.nodes
@@ -514,26 +551,25 @@ func commitBlock(state *ContainerState, chosen *block, instances []domain.ItemIn
 	stats *SearchStats) {
 	clearance := cfg.Clearance().Ticks()
 	origin := chosen.space.Origin
-	index := 0
-	for z := int64(0); z < chosen.nz; z++ {
-		for y := int64(0); y < chosen.ny; y++ {
-			for x := int64(0); x < chosen.nx; x++ {
-				point := domain.MustPoint(origin.X()+x*chosen.envelope.Length().Ticks(),
-					origin.Y()+y*chosen.envelope.Width().Ticks(), origin.Z()+z*chosen.envelope.Height().Ticks())
-				position := domain.MustPoint(point.X()+clearance, point.Y()+clearance, point.Z()+clearance)
-				// Above its bottom layer a member rests on an identical footprint; the bottom
-				// layer rests on whatever is there.
-				support := 1.0
-				if z == 0 {
-					// O(m) over the m placements already in the container, once per bottom member.
-					support = SupportRatio(state, instances[index], Candidate{Point: point, EnvelopeDimensions: chosen.envelope})
-				}
-				state.AddDirect(domain.NewPlacement(instances[index], position, chosen.rotation, chosen.physical, point,
-					chosen.envelope, support))
-				index++
-				stats.CandidatesEvaluated++
-				stats.PlacementsAttempted++
-			}
+	perLayer := chosen.nx * chosen.ny
+	// Members go x fastest, then y, then z, so a layer is filled before the one above it and a
+	// member above the bottom layer rests on the member beneath it.
+	for index, instance := range instances {
+		member := int64(index)
+		x, y, z := member%chosen.nx, member/chosen.nx%chosen.ny, member/perLayer
+		point := domain.MustPoint(origin.X()+x*chosen.envelope.Length().Ticks(),
+			origin.Y()+y*chosen.envelope.Width().Ticks(), origin.Z()+z*chosen.envelope.Height().Ticks())
+		position := domain.MustPoint(point.X()+clearance, point.Y()+clearance, point.Z()+clearance)
+		// Above its bottom layer a member rests on an identical footprint; the bottom layer
+		// rests on whatever is there.
+		support := 1.0
+		if z == 0 {
+			// O(m) over the m placements already in the container, once per bottom member.
+			support = SupportRatio(state, instance, Candidate{Point: point, EnvelopeDimensions: chosen.envelope})
 		}
+		state.AddDirect(domain.NewPlacement(instance, position, chosen.rotation, chosen.physical, point,
+			chosen.envelope, support))
+		stats.CandidatesEvaluated++
+		stats.PlacementsAttempted++
 	}
 }

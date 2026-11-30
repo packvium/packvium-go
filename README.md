@@ -8,8 +8,8 @@ It accepts the same requests as every Packvium engine. Python, PHP, Java, .NET a
 The reference engine is the Python package, `packvium`; every release of this module is
 checked against its results byte for byte.
 
-> **Version 1.7.0.** This release corresponds to Packvium 1.7.0 in the other languages, and
-> it was checked against the 1.7.0 conformance corpus: every packing request, every commerce case, the
+> **Version 1.8.0.** This release corresponds to Packvium 1.8.0 in the other languages, and
+> it was checked against the 1.8.0 conformance corpus: every packing request, every commerce case, the
 > execution plan and operational artifact of every expected result, every structured request
 > error, every plan-revision case and every result-validation case. Field names, status codes and the objective vector stay
 > the same for all of 1.x.
@@ -21,6 +21,7 @@ checked against its results byte for byte.
 - [Packing with domain objects](#packing-with-domain-objects)
 - [The JSON request API](#the-json-request-api)
 - [Constraints and objectives](#constraints-and-objectives)
+- [The optimality bound and gap](#the-optimality-bound-and-gap)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
 - [Commerce](#commerce)
 - [Execution plans](#execution-plans)
@@ -40,7 +41,7 @@ checked against its results byte for byte.
 ## Install
 
 ```bash
-go get github.com/packvium/packvium-go@v1.7.0
+go get github.com/packvium/packvium-go@v1.8.0
 ```
 
 Go 1.13 or newer. The module is checked on a real Go 1.13 toolchain, so projects that
@@ -168,7 +169,12 @@ runs on defaults. When several keys are unknown, the first in code point order i
 part of the request. Every closed vocabulary of the schema is checked the same way: an unknown
 `objective`, `configuration.solvers` name, output or dimensional-weight unit code,
 `allowed_rotations` code, `shape_type`, `ground_contact_rule` or `access_directions` wall is
-`not_allowed` with its pointer. Output and dimensional-weight units must be one of the
+`not_allowed` with its pointer. `keep_upright`, `stackable`, `must_be_on_floor` and
+`configuration.require_placement_coordinates` take only `true`, `false` or `null`: anything
+else, `"no"` or `0` included, is `wrong_type`, `must be a boolean`, at its pointer. `units` must
+be an object, and a `units.length` outside its list is `invalid_unit`; `null` for
+`units.length`, `output.length_unit` or `output.weight_unit` means the default. Output and
+dimensional-weight units must be one of the
 lower-case codes, and `ticks` is not one; a measure's own unit (`units.length`, `"10 cm"`,
 `{"unit": " KG "}`) is matched ignoring case and surrounding space. A `nesting_height` not below the item's own height is
 `invalid_value` at its pointer. With no `output` block, a result is written in the request's
@@ -276,6 +282,55 @@ for _, warning := range result.Warnings {
 An item left out because no container of a fitting type is left reports
 `container_inventory_exhausted`; one that overloads an axle wherever it stands alone reports
 `axle_overloaded`. Both are `inferred`.
+
+## The optimality bound and gap
+
+Under the `default` and `lowest_cost` objectives every result, and every entry in
+`alternatives`, states how far its score can be from the best any packing of the request
+could reach. The bound is computed once per pack from the request alone (every item,
+fixed placements included, and every container type), before any solver runs, so whether a
+result carries one never depends on the solver that won or on the clock.
+
+- `optimality.lower_bound` is the bound, in the result's own score order, through the first
+  position the score misses, or the whole bound when it misses none. It proves that no
+  packing obeying the request's rules scores better on that objective.
+- `gap_key` is that first missed position, `absolute_gap` the score there minus the bound,
+  and `relative_gap` the unreduced fraction `{"numerator": absolute_gap, "denominator":
+  bound}`, left out when the bound there is 0. A gap is an upper limit on what a longer
+  search could gain, not a claim that the gain exists.
+- A complete result whose score attains the bound on every position has no gap: it is
+  `status: optimal` with `optimality.code: proven_optimal`, and nothing else is. Exhausting
+  `exact_small` no longer makes a result `optimal` on its own.
+- The fields are withheld, and the request is still answered, for any other objective, a
+  custom solution scorer (`packer.NewWith`), a made-to-measure container, or a request whose
+  sums pass the declared ceiling. An absent `lower_bound` makes no claim either way.
+
+```go
+var request map[string]interface{}
+err := json.Unmarshal([]byte(`{
+  "items": [{"id": "book", "quantity": 4,
+             "dimensions": {"length": "210", "width": "140", "height": "30"}}],
+  "containers": [{"id": "box",
+                  "inner_dimensions": {"length": "400", "width": "300", "height": "250"}}]
+}`), &request)
+if err != nil {
+	log.Fatal(err)
+}
+result, err := serialization.Pack(request)
+if err != nil {
+	log.Fatal(err)
+}
+optimality := result["optimality"].(map[string]interface{})
+fmt.Println(result["status"], result["score"]) // feasible [0 1 0 882400 840000]
+fmt.Println(optimality["lower_bound"])         // [0 1 0 882400 117600]
+fmt.Println(optimality["gap_key"], optimality["absolute_gap"], optimality["relative_gap"])
+// 4 722400 map[denominator:117600 numerator:722400]
+```
+
+Eight 100 mm cubes in a 200 mm box attain their bound: that result is `optimal`, with
+`lower_bound` `[0 1 0 0 1000000]` and no gap. In Go the same numbers come from
+`algorithm.ObjectiveBoundFor` and `algorithm.StatementOf`. A caller that treats only
+`feasible` as success must accept `optimal` as well.
 
 ## Boxes cut to measure, flat bags and stacking groups
 
@@ -446,6 +501,13 @@ documents, so it catches a defect inside the engine as well as a hand-edited res
 list means valid. Documents it cannot judge at all are refused with a
 `*validation.MalformedResult` whose `Kind` is `contract` (the result lacks the documented
 shape) or `shape` (a value of the wrong type, text that is not JSON).
+
+It also recomputes the request's lower bound with its own copy of the formulas and reports
+`optimality_bound_mismatch`, `optimality_gap_mismatch`, `score_below_bound` and
+`unproven_optimality_claim`; `status: optimal` is accepted only for a complete result that
+attains the bound, and a result without `lower_bound` stays valid. A boolean field holding
+anything but `true`, `false` or `null`, a `units` that is not an object and an unknown
+`units.length` are `contract` refusals naming the field; `null` reads as the default.
 
 ```go
 request := []byte(`{"items": [{"id": "cube", "dimensions": {"length": "100", "width": "100", "height": "100"}}],
@@ -631,7 +693,11 @@ The same input always gives the same result.
   configuration) that every engine implements identically, and no output depends on map
   iteration order. The only effect of the clock is the time limit you set: a generous
   `time_limit_ms` is a safety fuse, and an `effort_budget` gives bit-identical truncation
-  where a limit is reached.
+  where a limit is reached. Under an `effort_budget` every start runs until the budget
+  refuses work it still had, and the clock stops the search only as a whole, setting
+  `time_limit_reached`. `effort_limit_reached` and a start's `truncated` mean the budget
+  refused pending work; a start that finishes on exactly its budget is complete. Read
+  `termination.any_start_truncated` when an answer must not depend on the budget.
 - **Checked answers.** An independent validator checks every solution again before it is
   returned.
 - **No clock above the packer.** Execution plans, commerce answers, locks, scenarios,
@@ -653,8 +719,8 @@ places, none of which shows up in the conformance corpus:
 
 ## Versions and milestones
 
-The module's versions follow the Packvium releases: 1.7.0 here answers every request the way
-Packvium 1.7.0 does in the other languages. Within 1.x, field names, status codes and the
+The module's versions follow the Packvium releases: 1.8.0 here answers every request the way
+Packvium 1.8.0 does in the other languages. Within 1.x, field names, status codes and the
 objective vector do not change. What each release added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Testing

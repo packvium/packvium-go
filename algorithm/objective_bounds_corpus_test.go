@@ -11,6 +11,7 @@ import (
 
 type sceneCase struct {
 	Fixture   string `json:"fixture"`
+	Name      string `json:"name"`
 	Bounds    []int64
 	Instances []struct {
 		Shrinks bool   `json:"shrinks"`
@@ -43,7 +44,7 @@ func sceneRef() string {
 	if ref := os.Getenv("PACKVIUM_CONFORMANCE_REF"); ref != "" {
 		return ref
 	}
-	return "v1.7.0"
+	return "v1.8.0"
 }
 
 // TestMatchesTheSharedBoundCorpus recomputes the vectors the reference wrote at the tag. It
@@ -55,27 +56,71 @@ func TestMatchesTheSharedBoundCorpus(t *testing.T) {
 	}
 	var document struct {
 		Cases []sceneCase `json:"cases"`
+		Edges []sceneCase `json:"edges"`
 	}
 	if err := json.Unmarshal(content, &document); err != nil {
 		t.Fatal(err)
 	}
 	for _, scene := range document.Cases {
-		instances := make([]NormalisedInstance, len(scene.Instances))
-		for index, instance := range scene.Instances {
-			instances[index] = NormalisedInstance{bigOf(t, instance.Volume), instance.Weight, instance.Shrinks}
-		}
-		containers := make([]NormalisedContainer, len(scene.Containers))
-		for index, container := range scene.Containers {
-			containers[index] = NormalisedContainer{bigOf(t, container.Usable), bigOf(t, container.Inner),
-				container.BaseArea, container.Height, container.Payload, container.MaxItems, container.Quantity,
-				container.CostMinor}
-		}
+		instances, containers := normalisedScene(t, scene)
 		if got := BoundsFromNormalised(instances, containers); !reflect.DeepEqual(got, scene.Bounds) {
 			t.Errorf("%s: %v, want %v", scene.Fixture, got, scene.Bounds)
 		}
 	}
+	// Every edge of the one refusal predicate, with the types in both orders: the order they
+	// are listed in must never decide whether a request is answered.
+	for _, edge := range document.Edges {
+		instances, containers := normalisedScene(t, edge)
+		for _, listed := range [][]NormalisedContainer{containers, reversed(containers)} {
+			got, refused := boundsOrRefusal(instances, listed)
+			switch {
+			case edge.Bounds == nil && !refused:
+				t.Errorf("%s: answered %v, must be refused", edge.Name, got)
+			case edge.Bounds != nil && !reflect.DeepEqual(got, edge.Bounds):
+				t.Errorf("%s: %v (refused %v), want %v", edge.Name, got, refused, edge.Bounds)
+			}
+		}
+	}
+	if document.Edges != nil && len(document.Edges) < 10 {
+		t.Fatalf("the scene carries %d edges, too few to hold the predicate", len(document.Edges))
+	}
 	if len(document.Cases) == 0 {
 		t.Fatal("no cases")
 	}
-	t.Logf("objective-bound scene (%s): %d cases recomputed", sceneRef(), len(document.Cases))
+	t.Logf("objective-bound scene (%s): %d cases recomputed, %d predicate edges", sceneRef(), len(document.Cases),
+		len(document.Edges))
+}
+
+func normalisedScene(t *testing.T, scene sceneCase) ([]NormalisedInstance, []NormalisedContainer) {
+	instances := make([]NormalisedInstance, len(scene.Instances))
+	for index, instance := range scene.Instances {
+		instances[index] = NormalisedInstance{bigOf(t, instance.Volume), instance.Weight, instance.Shrinks}
+	}
+	containers := make([]NormalisedContainer, len(scene.Containers))
+	for index, container := range scene.Containers {
+		containers[index] = NormalisedContainer{bigOf(t, container.Usable), bigOf(t, container.Inner),
+			container.BaseArea, container.Height, container.Payload, container.MaxItems, container.Quantity,
+			container.CostMinor}
+	}
+	return instances, containers
+}
+
+func reversed(containers []NormalisedContainer) []NormalisedContainer {
+	out := make([]NormalisedContainer, len(containers))
+	for index, container := range containers {
+		out[len(containers)-1-index] = container
+	}
+	return out
+}
+
+func boundsOrRefusal(instances []NormalisedInstance, containers []NormalisedContainer) (bounds []int64, refused bool) {
+	var err error
+	func() {
+		defer RecoverRefusal(&err)
+		bounds = BoundsFromNormalised(instances, containers)
+	}()
+	if _, ok := err.(*BoundOverflowError); ok {
+		return nil, true
+	}
+	return bounds, false
 }

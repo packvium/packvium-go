@@ -180,6 +180,23 @@ func NewPackingResult(status PackingStatus, containers []*domain.PackedContainer
 	}
 }
 
+// WithStatus is a shallow copy under another status, its feasibility and optimality derived
+// again from it.
+func (r *PackingResult) WithStatus(status PackingStatus) *PackingResult {
+	copied := *r
+	copied.Status = status
+	copied.Feasibility = NewResultFact(feasibility(status, r.Complete()))
+	copied.Optimality = NewResultFact(optimality(status, r.Complete()))
+	return &copied
+}
+
+// WithOptimality is a shallow copy stating another optimality fact.
+func (r *PackingResult) WithOptimality(fact ResultFact) *PackingResult {
+	copied := *r
+	copied.Optimality = fact
+	return &copied
+}
+
 // WithAlternatives is a shallow copy carrying the chosen alternatives.
 func (r *PackingResult) WithAlternatives(chosen []*PackingResult) *PackingResult {
 	copied := *r

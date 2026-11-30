@@ -99,8 +99,8 @@ func (RouteOrderConstraint) Evaluate(context Context) Result {
 }
 
 // AxleLoadConstraint refuses a placement that would push either axle of a two-axle
-// container over its own limit. A no-op unless the container declares axles. O(n) per
-// candidate.
+// container over its own limit. A no-op unless the container declares axles. O(1) per
+// candidate given the placed scene's sums (Context.WithAxleTotals), O(n) without them.
 type AxleLoadConstraint struct{}
 
 // Evaluate implements PlacementConstraint.
@@ -110,7 +110,10 @@ func (AxleLoadConstraint) Evaluate(context Context) Result {
 	if axles == nil {
 		return Allow()
 	}
-	units := UnitsWith(context.Placements(), bareUnit(context.EnvelopeBox(), context.Item()))
-	return resultOf(AxleLoadExceeded(*axles, units, container.TareWeight().Ticks(),
-		container.InnerDimensions().Length().Ticks()))
+	placed := context.axleBase
+	if placed == nil {
+		computed := PlacedAxleTotals(container, context.Placements())
+		placed = &computed
+	}
+	return resultOf(placed.plus(context.EnvelopeBox(), context.Item().Item().Weight().Ticks()).exceeded(*axles))
 }

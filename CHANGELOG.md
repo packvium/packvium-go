@@ -4,6 +4,85 @@ What changed in the Go module `github.com/packvium/packvium-go`, release by rele
 format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0]
+
+Answers every request the way Packvium 1.8.0 does in the other languages, checked byte for
+byte against the 1.8.0 conformance corpus: 457 packing requests, 12 refusal cases, 55
+commerce cases, the execution plan of every expected result, 478 operational-artifact cases,
+102 plan-revision cases, 238 malformed requests, the 3 unsupported-placement and 12
+unpacked-reason requests every engine must answer alike, and 5,554 result-validation cases.
+427 of the 1.7.0 expected results change, each only in the fields below.
+
+Check these before upgrading:
+
+- **A consumer that treats only `feasible` as success must also accept `optimal`.** A
+  complete result whose score attains its lower bound is now `status: optimal` with
+  `optimality.code: proven_optimal`.
+- **An effort budget names a stop.** `effort_limit_reached`, `effort_limit` and a start's
+  `truncated` mean the budget refused work the search still had; under an `effort_budget`
+  each start is no longer given a slice of `time_limit_ms`.
+- **A boolean field takes only `true`, `false` or `null`.** `keep_upright: "no"` and the like
+  are refused instead of read by truthiness.
+
+### Added
+
+- **The optimality lower bound and the gap in every result.** Under the `default` and
+  `lowest_cost` objectives each result, and each entry in `alternatives`, carries
+  `optimality.lower_bound`, in the result's own score order, through the first position the
+  score misses, and on that position `gap_key`, `absolute_gap` and an unreduced
+  `relative_gap`. The bound is computed once per pack from the request alone, over every
+  instance, fixed placements included, before the first solver runs. It is withheld, and the
+  pack still answers, for any other objective, a custom solution scorer, a made-to-measure
+  container, or a request whose sums pass the declared ceiling. In Go the bound and the
+  statement are `algorithm.ObjectiveBoundFor` and `algorithm.StatementOf`, and the result
+  types gain `PackingResult.WithStatus` and `PackingResult.WithOptimality`.
+- **`validation.ValidateResult` checks the bound.** It recomputes the request's lower bound
+  with its own copy of the formulas and reports `optimality_bound_mismatch`,
+  `optimality_gap_mismatch`, `score_below_bound` and `unproven_optimality_claim`; `status:
+  optimal` is accepted only for a complete result that attains the bound. A result without
+  `lower_bound` stays valid.
+
+### Changed
+
+- **`optimal` comes only from attaining the bound.** An exhaustive `exact_small` search alone
+  no longer makes a result `optimal`; `RawSolution.Exhaustive` stays as a hint for custom
+  scorers and selectors.
+- **An effort budget no longer slices the clock.** Under an `effort_budget` every start gets
+  all the time that is left, so `time_limit_ms` fires only for the whole pack and sets
+  `time_limit_reached`. A start that finishes on exactly its budget is `complete`, and no
+  `algorithm.metrics` counter ends above its limit. Read `termination.any_start_truncated`
+  when an answer must not depend on the budget.
+- **`keep_upright`, `stackable`, `must_be_on_floor` and
+  `configuration.require_placement_coordinates`** refuse any value other than `true`,
+  `false` or `null` as `invalid_request` / `wrong_type`, `must be a boolean`, at the value's
+  pointer. `ValidateResult` refuses such a request as a `contract` `*MalformedResult` naming
+  the field, and reads `null` as the default.
+- **`units`.** `locks.ResolveWithLocks` now admits the unit before it reads any item, as a
+  pack does: a `units` that is not an object is `wrong_type` and a `units.length` outside its
+  list is `invalid_unit` at `/units/length`. `ValidateResult` reads `units: null` and
+  `units.length: null` as millimetres, and refuses a non-object `units` or an unknown
+  `units.length` as `contract`.
+- **The axle check is O(1) per candidate.** The placed load is summed once per candidate
+  scan (`constraint.PlacedAxleTotals`, `constraint.Context.WithAxleTotals`) instead of once
+  per candidate; answers and counters are unchanged.
+
+### Deprecated
+
+- `algorithm.SearchStats.ObjectiveLowerBound` and `SetObjectiveLowerBound`: the engine no
+  longer records a bound there. Read the result's `optimality`, or call
+  `algorithm.ObjectiveBoundFor`.
+
+### Fixed
+
+- **A pack whose bound passes the declared ceiling is answered.** Under `quality` or
+  `exact_small` such a request failed the whole pack with `*algorithm.BoundOverflowError`;
+  the bound is now withheld instead.
+- **`solvers: ["homogeneous_blocks"]` packs under `fast` and `balanced`.** The named solver
+  read those profiles' node limit of one and stopped before its first block, placing
+  nothing; it now carries the 100 000-node bound the added block start already had. Its node
+  limit is no longer reported as `time_limit`.
+- **`units.length: null` means millimetres.** It was refused as an unsupported length unit.
+
 ## [1.7.0]
 
 Answers every request the way Packvium 1.7.0 does in the other languages, checked byte for

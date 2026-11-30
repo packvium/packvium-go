@@ -22,12 +22,23 @@ type Context struct {
 	envelopeDimensions domain.Dimensions
 	stackSensitive     bool
 	routeSensitive     bool
+	// axleBase is the placed scene's axle sums, when the caller computed them once for every
+	// candidate it judges against the same placements; nil reads them from placements.
+	axleBase *AxleTotals
 }
 
 // NewContext is a candidate judged as stack and route sensitive, the conservative default.
 func NewContext(container *domain.Container, placements []domain.Placement, item domain.ItemInstance,
 	point domain.Point, rotation domain.Rotation, dimensions, envelopeDimensions domain.Dimensions) Context {
-	return Context{container, placements, item, point, rotation, dimensions, envelopeDimensions, true, true}
+	return Context{container, placements, item, point, rotation, dimensions, envelopeDimensions, true, true, nil}
+}
+
+// WithAxleTotals is the same candidate judged against placed, the axle sums of its own
+// placements and container from PlacedAxleTotals, so the axle check adds the candidate in
+// O(1) instead of summing the scene again.
+func (c Context) WithAxleTotals(placed *AxleTotals) Context {
+	c.axleBase = placed
+	return c
 }
 
 // WithSensitivity is the same candidate with the opt-in rules switched as given.

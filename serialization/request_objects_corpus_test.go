@@ -33,6 +33,8 @@ const (
 		"it as negative_measure, where the JSON path names the placement"
 	asLetters   = "the decoder reads text as the sequence of its letters, so the objects hold other values"
 	outputUnits = "the output units are arguments of the encoder, not part of the objects packed"
+	requestUnit = "the request's length unit is an argument of each measure, not an object packed"
+	typedBool   = "a Go Item and PackingConfig hold the flag as a bool, which holds only true or false; " + coerced
 )
 
 // notObjects are the cases with no object form: the value cannot be held, or the decoder
@@ -88,6 +90,8 @@ var notObjects = map[string]string{
 	"output-length-unit-unknown":                           outputUnits,
 	"output-weight-unit-unknown":                           outputUnits,
 	"output-before-configuration":                          outputUnits,
+	"units-not-object":                                     requestUnit,
+	"units-list":                                           requestUnit,
 }
 
 // typedOnly are the cases a typed object cannot hold at all, beyond the reference's list: Go
@@ -95,6 +99,17 @@ var notObjects = map[string]string{
 var typedOnly = map[string]string{
 	"item-stacking-group-number":                "a Go Item holds its stacking group as a string; " + coerced,
 	"item-accepts-stacking-groups-entry-number": "a Go Item holds accepted groups as strings; " + coerced,
+	"item-booleans-in-schema-order":             typedBool,
+	"configuration-boolean-before-items":        typedBool,
+}
+
+func init() {
+	for _, field := range []string{"item-keep-upright", "item-stackable", "item-must-be-on-floor",
+		"configuration-require-placement-coordinates"} {
+		for _, value := range []string{"text", "text-true", "zero", "one", "list"} {
+			typedOnly[field+"-"+value] = typedBool
+		}
+	}
 }
 
 // differentOnPurpose are the cases the object path answers differently by design.
@@ -106,11 +121,14 @@ var differentOnPurpose = map[string]string{
 	"an-item-id-before-its-quantity":           constructorFirst,
 	"item-ids-before-containers":               constructorFirst,
 	"container-ids-before-fixed-placements":    constructorFirst,
+	"configuration-boolean-before-effort-budget": "two faults: the EffortBudget is built, and refuses its own " +
+		"value, before the PackingConfig that holds it",
 }
 
 // skipped is pinned, so the skip set cannot grow without this line changing too: the
-// reference's 57 and the two typedOnly.
-const skipped = 59
+// reference's 62 but the two units-length cases Go refuses alike on both paths, and the 24
+// typedOnly.
+const skipped = 84
 
 type corpusCase struct {
 	name    string
@@ -121,7 +139,7 @@ func requestErrorCorpus(t *testing.T) []corpusCase {
 	t.Helper()
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.7.0"
+		ref = "v1.8.0"
 	}
 	content, err := exec.Command("git", "show", ref+":"+corpusPath).Output()
 	if err != nil {

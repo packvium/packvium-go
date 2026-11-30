@@ -45,6 +45,13 @@ func BeamPack(container *domain.Container, sequence int64, items []domain.ItemIn
 				exhausted = true
 				break
 			}
+			// A spent budget would stop this node before its first counted step, so it is not
+			// counted either: a counter never passes its limit.
+			if deadline.EffortStops() {
+				exhausted = true
+				expansions = append(expansions, beamNode{node.state, concatInstances(node.unplaced, batch)})
+				continue
+			}
 			nodes++
 			stats.SearchNodesExpanded++
 			var children []*ContainerState
@@ -80,7 +87,7 @@ func BeamPack(container *domain.Container, sequence int64, items []domain.ItemIn
 		beam = firstNodes(sortNodes(expansions, newFutureCosts(future, container.MaxPayload() != nil), byVolume), width)
 		if exhausted {
 			return SingleContainerSolution{State: incumbent.state, Unpacked: incumbent.unplaced,
-				TimeLimitReached: deadline.Expired()}
+				TimeLimitReached: deadline.Stopped()}
 		}
 	}
 	ordered := sortNodes(beam, futureCosts{}, byVolume)
@@ -142,6 +149,11 @@ func packLegacy(container *domain.Container, sequence int64, items []domain.Item
 		var expansions []beamNode
 		exhausted := false
 		for _, node := range beam {
+			if deadline.EffortStops() {
+				exhausted = true
+				expansions = append(expansions, beamNode{node.state, concatInstances(node.unplaced, batch)})
+				continue
+			}
 			stats.SearchNodesExpanded++
 			var children []*ContainerState
 			if untilTimeLimit(func() {

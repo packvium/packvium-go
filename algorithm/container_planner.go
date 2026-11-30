@@ -165,8 +165,8 @@ func (p *containerPlanner) greedy(solver SingleContainerSolver, items []domain.I
 		}
 	}
 	unpacked := p.explainAll(remaining, containers, reached, packed, cfg)
-	// Optimality may be claimed only when an exhaustive search filled a single container, the
-	// cheapest, since containers are tried in cost order.
+	// RawSolution.Exhaustive is a hint for extension scorers, not a proof: a result is optimal
+	// only when its score attains the request's lower bound.
 	proven := exhaustive && !reached && len(unpacked) == 0 && len(packed) == 1
 	return planOutcome{packed, unpacked, proven, reached, dominantLattice}
 }

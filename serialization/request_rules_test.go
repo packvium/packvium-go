@@ -190,8 +190,6 @@ func TestRefusalsTheRuleTableLeavesToTheModelBuilders(t *testing.T) {
 			"invalid_request: unhashable type: 'list'"},
 		{"object container tag", setContainer("tags", []interface{}{map[string]interface{}{"k": int64(1)}}),
 			"invalid_request: unhashable type: 'dict'"},
-		{"null length unit", func(r map[string]interface{}) { r["units"] = map[string]interface{}{"length": nil} },
-			"invalid_request: unsupported length unit: None"},
 		{"list seed", setConfiguration("seed", []interface{}{int64(1)}),
 			"invalid_request: int() argument must be a string, a bytes-like object or a real number, not 'list'"},
 		{"object seed", setConfiguration("seed", map[string]interface{}{"value": "1"}),

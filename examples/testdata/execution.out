@@ -61,7 +61,7 @@
 4. One plan, four engines, the same bytes
 ==============================================================================
 
-  canonical form: 1877 bytes, first 68 of them
+  canonical form: 1935 bytes, first 68 of them
     {"alternatives":[{"facts":{"alternative_index":0,"first_difference":...
 
   Hand the same *result* to all four adapters and they emit the same bytes. That

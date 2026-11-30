@@ -67,7 +67,7 @@ func agrees(expected, actual corpusOutcome) bool {
 func TestEveryPairOfTheSharedCorpusGetsTheReferenceVerdict(t *testing.T) {
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.7.0"
+		ref = "v1.8.0"
 	}
 	content, err := exec.Command("git", "show", ref+":conformance/result_validation/corpus.json").Output()
 	if err != nil {

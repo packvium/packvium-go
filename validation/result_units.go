@@ -34,6 +34,63 @@ var (
 		[]int64{8_000, 8_000_000, 8_000_000_000, 226_796_185, 3_628_738_960, 3_628_738_960, 1, 1})
 )
 
+// requestLengthUnits is every name the engines read in units.length, after stripping ASCII
+// whitespace and lowering ASCII case, to the lengthTicks name it means.
+var requestLengthUnits = map[string]string{"mm": "mm", "cm": "cm", "m": "m", "in": "in", "inch": "inch",
+	"inches": "inches", "ft": "ft", "tick": "tick", "ticks": "ticks", "millimeter": "mm", "millimeters": "mm"}
+
+// requestLengthUnit is units.length as every engine reads it: units or units.length absent or
+// null is millimetres; units that is not an object, or a length unit the engines do not know,
+// is a contract refusal naming the field rather than a failure inside the arithmetic.
+func requestLengthUnit(request interface{}) string {
+	units := get(request, "units", nil)
+	if units == nil {
+		return "mm"
+	}
+	if !isDict(units) {
+		panic(contractRefusal("units must be an object"))
+	}
+	length := get(units, "length", nil)
+	if length == nil {
+		return "mm"
+	}
+	key := ""
+	if typed, ok := length.(string); ok {
+		key = asciiLower(strings.Trim(typed, " \t\n\r\v\f"))
+	}
+	unit, known := requestLengthUnits[key]
+	if !known {
+		panic(contractRefusal("units.length must be one of mm, cm, m, in, ft"))
+	}
+	return unit
+}
+
+// asciiLower lowers ASCII letters only, as the engines read a unit code.
+func asciiLower(text string) string {
+	lowered := []byte(text)
+	for index, char := range lowered {
+		if char >= 'A' && char <= 'Z' {
+			lowered[index] = char + 'a' - 'A'
+		}
+	}
+	return string(lowered)
+}
+
+// flag is a field the request schema types boolean: absent or null is its default, and any
+// other non-boolean is a contract refusal, as every engine refuses it, rather than read by
+// truthiness.
+func flag(record interface{}, key string, fallback bool, where string) bool {
+	value := get(record, key, nil)
+	if value == nil {
+		return fallback
+	}
+	typed, ok := value.(bool)
+	if !ok {
+		panic(contractRefusal(where + "." + key + " must be a boolean"))
+	}
+	return typed
+}
+
 const (
 	ticksPerGram = 8_000_000
 	ticksPerKG   = 8_000_000_000

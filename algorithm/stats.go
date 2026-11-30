@@ -11,9 +11,8 @@ type SearchStats struct {
 	SupportChecks             int64
 	SpacePartitions           int64
 	SearchNodesExpanded       int64
-	// objectiveLowerBound is the request-level lower bound on the objective vector, computed
-	// at the root of an exact_small or plan-beam solve. Deliberately absent from Metrics: those
-	// are serialised into every result, and a gap is not yet a public result field.
+	// objectiveLowerBound is whatever SetObjectiveLowerBound last recorded; the engine records
+	// nothing here, since every result's optimality now states the request's bound.
 	objectiveLowerBound []int64
 }
 
@@ -28,6 +27,9 @@ func (s *SearchStats) Metrics() result.SolverMetrics {
 }
 
 // ObjectiveLowerBound is a copy of the recorded bound, or nil when none was recorded.
+//
+// Deprecated: the engine no longer records a bound on the stats; read the result's
+// optimality, or call ObjectiveBoundFor. Kept so 1.x callers still compile.
 func (s *SearchStats) ObjectiveLowerBound() []int64 {
 	if s.objectiveLowerBound == nil {
 		return nil
@@ -36,6 +38,8 @@ func (s *SearchStats) ObjectiveLowerBound() []int64 {
 }
 
 // SetObjectiveLowerBound records a copy of bound.
+//
+// Deprecated: nothing reads it; kept so 1.x callers still compile.
 func (s *SearchStats) SetObjectiveLowerBound(bound []int64) {
 	s.objectiveLowerBound = append([]int64{}, bound...)
 }

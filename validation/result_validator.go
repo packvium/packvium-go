@@ -78,14 +78,15 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 			panic(contractRefusal("result is missing " + pyRepr(key)))
 		}
 	}
-	unit := text(get(get(request, "units", newJSONObject()), "length", "mm"), "units.length")
+	unit := requestLengthUnit(request)
 	configuration := get(request, "configuration", newJSONObject())
+	coordinatesRequired := flag(configuration, "require_placement_coordinates", true, "configuration")
 	clearance := toTicks(get(configuration, "clearance", bi(0)), unit, lengthTicks)
 	globalSupport := ratioOf(get(configuration, "minimum_support_ratio", bi(0)))
 	context := &checkContext{items: parseItems(request, unit), containers: parseContainers(request, unit),
 		clearance: clearance}
 	var issues []ResultIssue
-	validated := materializeLattices(request, result, context, &issues)
+	validated := materializeLattices(coordinatesRequired, result, context, &issues)
 	checkStructure(validated, &issues)
 	checkAlgorithmMetrics(validated, &issues)
 	checkEffortBudget(request, validated, &issues)
@@ -98,7 +99,8 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 	checkFixedPlacements(request, validated, unit, &issues)
 	checkGroups(request, validated, &issues)
 	checkSolverSelection(request, validated, &issues)
-	checkObjective(request, validated, context, fabricated, &issues)
+	score := checkObjective(request, validated, context, fabricated, &issues)
+	checkOptimalityBound(request, validated, context, score, &issues)
 	if issues == nil {
 		issues = []ResultIssue{}
 	}

@@ -47,6 +47,11 @@ func (s *MaximalSpaceSolver) PackOne(container *domain.Container, sequence int64
 		snapshot, saved, placed := state.Copy(), spaces, true
 		if untilTimeLimit(func() {
 			for _, item := range batch {
+				// An item past a full container reaches no check of its own, so a spent budget
+				// is checked before its node is counted.
+				if deadline.EffortStops() {
+					panic(TimeLimitReached{"effort budget spent"})
+				}
 				stats.SearchNodesExpanded++
 				chosen := s.choose(state, spaces, item, cfg, active, stats, deadline)
 				if chosen == nil {
@@ -190,15 +195,13 @@ func SubtractAll(spaces []Space, boxes []domain.Box, stats *SearchStats) []Space
 }
 
 // dominated reports whether another kept space contains kept[index]. kept is ordered by
-// origin z first, and a container starts at or below what it contains, so the scan stops at
-// the first space that starts higher: O(prefix) instead of O(s), with no index to build.
+// (origin z, y, x, -volume) and holds no space twice, so a space containing kept[index]
+// starts at or before it on every axis and, at the same origin, is larger: it always sits at
+// a position before index. O(index), with no index to build.
 func dominated(kept []carved, index int) bool {
-	mine, z := kept[index].space.box(), kept[index].space.Origin.Z()
-	for other := range kept {
-		if kept[other].space.Origin.Z() > z {
-			return false
-		}
-		if other != index && kept[other].space.box().Contains(mine) {
+	mine := kept[index].space.box()
+	for other := 0; other < index; other++ {
+		if kept[other].space.box().Contains(mine) {
 			return true
 		}
 	}

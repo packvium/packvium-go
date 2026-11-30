@@ -153,12 +153,16 @@ func isRotation(orientation interface{}) bool {
 
 func parseItems(request interface{}, unit string) *orderedMap {
 	specs := newOrderedMap()
-	for _, raw := range items(member(request, "items"), "request.items") {
+	for index, raw := range items(member(request, "items"), "request.items") {
+		where := "items[" + bi(int64(index)).String() + "]"
+		keepUpright := flag(raw, "keep_upright", false, where)
+		stackable := flag(raw, "stackable", true, where)
+		mustBeOnFloor := flag(raw, "must_be_on_floor", false, where)
 		var rotations []interface{}
 		switch declared := get(raw, "allowed_rotations", nil); {
 		case declared != nil:
 			rotations = items(declared, "allowed_rotations")
-		case truthy(get(raw, "keep_upright", nil)):
+		case keepUpright:
 			rotations = stringValues(uprightRotations)
 		default:
 			rotations = stringValues(rotationCodes)
@@ -170,8 +174,8 @@ func parseItems(request interface{}, unit string) *orderedMap {
 			weight:                toTicks(get(raw, "weight", bi(0)), "g", weightTicks),
 			quantity:              get(raw, "quantity", bi(1)),
 			allowedRotations:      rotations,
-			stackable:             truthy(get(raw, "stackable", true)),
-			mustBeOnFloor:         truthy(get(raw, "must_be_on_floor", false)),
+			stackable:             stackable,
+			mustBeOnFloor:         mustBeOnFloor,
 			maxTopLoad:            measured(raw, "max_top_load", "g", weightTicks),
 			minimumSupportRatio:   ratioOf(get(raw, "minimum_support_ratio", bi(0))),
 			tags:                  tagsOf(get(raw, "tags", []interface{}{}), "tags"),

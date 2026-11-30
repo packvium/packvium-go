@@ -30,12 +30,21 @@ func (t TimeLimitReached) Error() string { return t.message }
 // Deadline is a monotonic budget that can hand bounded sub-budgets to individual starts. An
 // attached effort budget is read against a live SearchStats, so Expired trips on whichever
 // bound, time or counted work, is hit first.
+//
+// A spent budget answers true to a poll, and that poll is a search refusing further work: the
+// deadline records it, so the effort flag says the budget stopped the search, not that a
+// counter equals its limit afterwards. A search that used exactly its budget and finished was
+// not stopped. Code asking afterwards whether a search was cut reads Stopped, which records
+// nothing.
 type Deadline struct {
 	limitNS int64
 	clock   Clock
 	started int64
 	effort  *config.EffortBudget
 	stats   *SearchStats
+	// effortStopped is per-solve state: set once a poll found the effort budget spent and the
+	// search stopped there.
+	effortStopped bool
 }
 
 func newDeadline(limitNS int64, clock Clock, effort *config.EffortBudget, stats *SearchStats) *Deadline {
@@ -58,14 +67,32 @@ func (d *Deadline) ElapsedMS() int64 { return (d.clock() - d.started) / 1_000_00
 // RemainingNS is the budget left, negative once it is spent.
 func (d *Deadline) RemainingNS() int64 { return d.limitNS - (d.clock() - d.started) }
 
-// EffortExceeded reports whether the attached effort budget is spent.
+// EffortExceeded reports whether the attached effort budget is spent; a query that records
+// nothing.
 func (d *Deadline) EffortExceeded() bool {
 	return d.effort != nil && d.stats != nil &&
 		d.effort.Exceeded(d.stats.CandidatesEvaluated, d.stats.PlacementsAttempted, d.stats.SearchNodesExpanded)
 }
 
-// Expired reports whether either bound has been hit.
-func (d *Deadline) Expired() bool { return d.EffortExceeded() || d.RemainingNS() <= 0 }
+// EffortStops reports whether the effort budget stops the search at this poll, recording that
+// it did. Only a caller about to do more work asks: asking is refusing it.
+func (d *Deadline) EffortStops() bool {
+	if !d.EffortExceeded() {
+		return false
+	}
+	d.effortStopped = true
+	return true
+}
+
+// EffortStopped reports whether a poll found the effort budget spent and stopped the search.
+func (d *Deadline) EffortStopped() bool { return d.effortStopped }
+
+// Stopped reports whether the search was cut, by the effort budget at a poll or by the clock;
+// it records nothing.
+func (d *Deadline) Stopped() bool { return d.effortStopped || d.RemainingNS() <= 0 }
+
+// Expired is a poll: whether either bound has been hit, recording an effort stop.
+func (d *Deadline) Expired() bool { return d.EffortStops() || d.RemainingNS() <= 0 }
 
 // Slice is this budget shared among parts starts, never below MinimumSliceNS unless less
 // than that remains.
@@ -103,6 +130,30 @@ func untilTimeLimit(search func()) (reached bool) {
 	search()
 	return false
 }
+
+// placementCeilings are the PlacementsAttempted and CandidatesEvaluated values of stats at
+// which the budget stops a search, nil for a counter no limit reads. A scan compares a counter
+// with its ceiling before each step, so the counter never passes its limit. O(1).
+func (d *Deadline) placementCeilings(stats *SearchStats) (attempts, candidates *int64) {
+	if d.effort == nil || d.stats != stats {
+		return nil, nil
+	}
+	return d.effort.MaxPlacementAttempts, d.effort.MaxCandidatesEvaluated
+}
+
+// effortRoom reports whether the budget leaves room for candidates, placements and nodes more
+// counted steps on stats, so a solver that counts a run of steps at once never passes a
+// limit; a query that records nothing. O(1).
+func (d *Deadline) effortRoom(stats *SearchStats, candidates, placements, nodes int64) bool {
+	if d.effort == nil || d.stats != stats {
+		return true
+	}
+	return fits(d.effort.MaxCandidatesEvaluated, stats.CandidatesEvaluated, candidates) &&
+		fits(d.effort.MaxPlacementAttempts, stats.PlacementsAttempted, placements) &&
+		fits(d.effort.MaxSearchNodes, stats.SearchNodesExpanded, nodes)
+}
+
+func fits(limit *int64, used, more int64) bool { return limit == nil || used+more <= *limit }
 
 // searchNodeCeiling is the stats.SearchNodesExpanded at which the attached budget stops a
 // search counting nodes on stats, or nil when counting there can never trip it: no budget,

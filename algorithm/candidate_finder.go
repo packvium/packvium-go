@@ -44,7 +44,19 @@ func FindCandidates(state *ContainerState, item domain.ItemInstance, cfg *config
 	forms := formsOf(item, cfg)
 	scan := newScan(state, item, cfg, constraints, stats, deadline, scorer, max, compressionSensitive,
 		reserveNeedsCandidate)
-	for _, point := range scanOrder(state, item, cfg, forms, restricted) {
+	ordered := scanOrder(state, item, cfg, forms, restricted)
+	// The point's check alone let a point's rotations run a counter past its limit, so a point
+	// tries only the rotations the budget has room for, and a feasible candidate is compared
+	// with its ceiling before it is counted; reaching either stops the scan through the same
+	// check, which records the stop. Only this scan moves PlacementsAttempted while it runs, so
+	// the room is kept locally.
+	attemptCeiling, candidateCeiling := deadline.placementCeilings(stats)
+	scan.candidateCeiling = candidateCeiling
+	scan.attemptsLeft = int64(len(forms)) * int64(len(ordered))
+	if attemptCeiling != nil {
+		scan.attemptsLeft = *attemptCeiling - stats.PlacementsAttempted
+	}
+	for _, point := range ordered {
 		scan.visit(point, forms)
 	}
 	return scan.result()
@@ -255,6 +267,13 @@ type scan struct {
 	// max > 1; ordinal numbers the candidates that reach it, the stable sort's tie-break.
 	retained []rankedCandidate
 	ordinal  int
+	// attemptsLeft is the placement attempts the effort budget still has room for, and
+	// candidateCeiling the CandidatesEvaluated value it stops at, nil when unlimited.
+	attemptsLeft     int64
+	candidateCeiling *int64
+	// axleTotals is the placed scene's axle sums, summed once for every candidate of the call;
+	// nil when the container has no axles.
+	axleTotals *constraint.AxleTotals
 }
 
 // rankedCandidate is a retained candidate and its enumeration ordinal.
@@ -287,7 +306,18 @@ func newScan(state *ContainerState, item domain.ItemInstance, cfg *config.Packin
 		placementOffset: len(state.Bounds) - len(state.Placements),
 		clearance:       cfg.Clearance().Ticks(),
 		bag:             state.Container.IsFlatBag(),
+		axleTotals:      placedAxleTotals(state),
 	}
+}
+
+// placedAxleTotals sums the state's axle load once per call, so the axle check adds each
+// candidate in O(1) instead of O(m) for m placements; nil without axles.
+func placedAxleTotals(state *ContainerState) *constraint.AxleTotals {
+	if state.Container.Axles() == nil {
+		return nil
+	}
+	totals := constraint.PlacedAxleTotals(state.Container, state.Placements)
+	return &totals
 }
 
 // activeRules prunes the chain once per call rather than answering "allow" once per position.
@@ -307,10 +337,17 @@ func activeRules(constraints []constraint.PlacementConstraint, container *domain
 func (s *scan) visit(point domain.Point, forms []form) {
 	s.deadline.Check()
 	s.stats.CandidatePointsConsidered++
+	pointForms := forms
+	if s.attemptsLeft < int64(len(forms)) {
+		pointForms = forms[:ints.Max(0, s.attemptsLeft)]
+	}
+	// Counted up front, as the reference counts a point: a candidate's ceiling check below can
+	// stop the scan part-way through the point.
+	s.stats.PlacementsAttempted += int64(len(pointForms))
+	s.attemptsLeft -= int64(len(pointForms))
 	inner := s.state.Container.InnerDimensions()
-	for index := range forms {
-		candidateForm := &forms[index]
-		s.stats.PlacementsAttempted++
+	for index := range pointForms {
+		candidateForm := &pointForms[index]
 		x2, y2, z2 := point.X()+candidateForm.dx, point.Y()+candidateForm.dy, point.Z()+candidateForm.dz
 		if x2 > inner.Length().Ticks() || y2 > inner.Width().Ticks() || z2 > inner.Height().Ticks() ||
 			(s.bag && !s.girthAdmits(inner, x2, y2, z2)) {
@@ -336,8 +373,14 @@ func (s *scan) visit(point domain.Point, forms []form) {
 				continue
 			}
 		}
+		if s.candidateCeiling != nil && s.stats.CandidatesEvaluated >= *s.candidateCeiling {
+			s.deadline.Check()
+		}
 		s.stats.CandidatesEvaluated++
 		s.keep(candidate)
+	}
+	if len(pointForms) < len(forms) {
+		s.deadline.Check()
 	}
 }
 
@@ -389,6 +432,9 @@ func (s *scan) blocked(point domain.Point, x2, y2, z2 int64, candidateForm *form
 func (s *scan) allowed(point domain.Point, candidateForm *form) bool {
 	context := constraint.NewContext(s.state.Container, s.state.Placements, s.item, point, candidateForm.rotation,
 		candidateForm.physical, candidateForm.envelope).WithSensitivity(s.stackSensitive, s.routeSensitive)
+	if s.axleTotals != nil {
+		context = context.WithAxleTotals(s.axleTotals)
+	}
 	for _, active := range s.active {
 		if active.countsSupport {
 			s.stats.SupportChecks++

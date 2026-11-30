@@ -51,7 +51,10 @@ type RawSolution struct {
 	Stats              *SearchStats
 	TimeLimitReached   bool
 	EffortLimitReached bool
-	Exhaustive         bool
+	// Exhaustive is a hint for custom scorers and selectors that an exhaustive search filled
+	// a single container; it never makes a result optimal, which only attaining the request's
+	// lower bound does.
+	Exhaustive bool
 }
 
 // PortfolioRun is every start's answer and how each start ended.

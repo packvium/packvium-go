@@ -62,8 +62,105 @@ func guardOutput(value *big.Int, quantity string) int64 {
 	return value.Int64()
 }
 
+// objectiveOrders are the objectives a bound is stated for, and where each reads the five
+// bounds: the position in ComputeObjectiveBounds' default-order vector of each of the
+// objective's own score keys. lowest_cost scores cost ahead of the container count, and the
+// permuted vector is still a bound; every other objective gets none.
+var objectiveOrders = map[string][]int{
+	"default":     {0, 1, 2, 3, 4},
+	"lowest_cost": {0, 2, 1, 3, 4},
+}
+
+// ObjectiveBoundFor is the request's bound in objective's own score order, or nil where none
+// is stated: an objective with no bound, a request with a made_to_measure container (the
+// unused-volume key would read the machine maximum while the score reads the fabricated box),
+// or a request past a declared ceiling. The last withholds the bound and nothing else; the
+// pack is still answered. instances are every instance the request declares, fixed
+// placements included. A function of the request alone, so it never depends on the solver
+// that won or the clock: O(c) to refuse, O(n log n + c log c) to compute.
+func ObjectiveBoundFor(instances []domain.ItemInstance, containers []*domain.Container, objective string) []int64 {
+	order, stated := objectiveOrders[objective]
+	if !stated {
+		return nil
+	}
+	for _, container := range containers {
+		if container.MadeToMeasure() != nil {
+			return nil
+		}
+	}
+	vector := boundsOrNil(instances, containers)
+	if vector == nil {
+		return nil
+	}
+	bound := make([]int64, len(order))
+	for index, position := range order {
+		bound[index] = vector[position]
+	}
+	return bound
+}
+
+// boundsOrNil is ComputeObjectiveBounds, nil where the refusal predicate declines.
+func boundsOrNil(instances []domain.ItemInstance, containers []*domain.Container) (vector []int64) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if refusal, ok := recovered.(Refusal); ok {
+				if _, overflow := refusal.Err.(*BoundOverflowError); overflow {
+					vector = nil
+					return
+				}
+			}
+			panic(recovered)
+		}
+	}()
+	return ComputeObjectiveBounds(instances, containers)
+}
+
+// BoundStatement is what one result states against its request's bound: the prefix of the
+// bound through the first position the score misses (all of it when none is missed), and on
+// that position the gap.
+type BoundStatement struct {
+	LowerBound []int64
+	// Gap is nil when the score attains every position: the attained case carries no gap at
+	// all rather than a zero one.
+	Gap *BoundGap
+}
+
+// BoundGap is the first position the score misses and by how much. The relative gap is
+// AbsoluteGap / Bound, unreduced, and stated only for a positive Bound.
+type BoundGap struct {
+	Key         int
+	AbsoluteGap int64
+	Bound       int64
+}
+
+// StatementOf is the statement a result with score makes against bound, given in the
+// result's own score order, or nil where none is made: a score below its bound refutes the
+// bound, and a gap past the portable result ceiling cannot be carried exactly. At most five
+// comparisons, O(1).
+func StatementOf(score, bound []int64) *BoundStatement {
+	for index, least := range bound {
+		if index >= len(score) {
+			break
+		}
+		achieved := score[index]
+		if achieved < least {
+			return nil
+		}
+		if achieved > least {
+			absolute := achieved - least
+			if absolute > MaxBoundValue.Int64() {
+				return nil
+			}
+			return &BoundStatement{append([]int64(nil), bound[:index+1]...), &BoundGap{index, absolute, least}}
+		}
+	}
+	return &BoundStatement{append([]int64(nil), bound...), nil}
+}
+
 // ComputeObjectiveBounds is every bound for one request, in the default objective's key
-// order. instances are quantity-expanded, exactly as the solver sees them.
+// order. instances are every quantity-expanded instance the request declares, free and fixed
+// alike; a request past the refusal predicate panics with a Refusal carrying a
+// *BoundOverflowError (ObjectiveBoundFor withholds the bound instead).
 func ComputeObjectiveBounds(instances []domain.ItemInstance, containers []*domain.Container) []int64 {
 	normalisedInstances := make([]NormalisedInstance, len(instances))
 	for index, instance := range instances {
@@ -99,22 +196,19 @@ func BoundsFromNormalised(instances []NormalisedInstance, containers []Normalise
 	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Cmp(volumes[j]) < 0 })
 	sort.Slice(weights, func(i, j int) bool { return weights[i] < weights[j] })
 	count := int64(len(instances))
-	// The a-priori check, once, on the way in: every later product is bounded by these totals
-	// times PPM, so guarding them here makes the rest safe by derivation.
+	// The one refusal predicate, on the way in: the two instance sums and every finite
+	// capacity total. Every later product is bounded by these times PPM, so guarding them here
+	// makes the rest safe by derivation. No total an unlimited type makes unbounded, and no sum
+	// the formulas never form, is guarded, so the order the types are listed in never decides
+	// whether a request is answered.
 	guardSum(sumBig(volumes), "instance volume")
 	guardSum(sumInt64s(weights), "instance weight")
-	capacity, openingCost := new(big.Int), new(big.Int)
-	for _, container := range containers {
-		quantity := big.NewInt(1)
-		if container.Quantity != nil {
-			quantity = big.NewInt(*container.Quantity)
-		}
-		capacity.Add(capacity, new(big.Int).Mul(container.Usable, quantity))
-		openingCost.Add(openingCost, new(big.Int).Mul(big.NewInt(container.CostMinor), quantity))
+	capacities := resourceCapacities{
+		volume:  guardFinite(volumeCapacity(containers)),
+		payload: guardFinite(nativeCapacity(containers, func(container NormalisedContainer) *int64 { return container.Payload })),
+		slots:   guardFinite(nativeCapacity(containers, func(container NormalisedContainer) *int64 { return container.MaxItems })),
 	}
-	guardSum(capacity, "container capacity")
-	guardSum(openingCost, "opening cost")
-	unpacked := unpackedBound(volumes, weights, shrinks, count, containers)
+	unpacked := unpackedBound(volumes, weights, shrinks, count, capacities)
 	placed := count - unpacked
 	opened := containerBound(volumes, weights, shrinks, placed, containers)
 	cost := costBound(containers, opened)
@@ -140,15 +234,28 @@ func OccupiesLessThanItsBox(item *domain.Item) bool {
 	return item.ShapeType() == domain.ConvexHull || item.ShapeType() == domain.Compressible
 }
 
+// resourceCapacities are the three additive resources the request declares, each nil when
+// unbounded.
+type resourceCapacities struct {
+	volume, payload, slots *big.Int
+}
+
+// guardFinite refuses a finite capacity total past the ceiling; an unbounded one is not a sum.
+func guardFinite(total *big.Int) *big.Int {
+	if total == nil {
+		return nil
+	}
+	return guardSum(total, "container capacity")
+}
+
 // unpackedBound is L0: remove the geometry and ask what the declared resources alone forbid.
-func unpackedBound(volumes []*big.Int, weights []int64, shrinks bool, count int64, containers []NormalisedContainer) int64 {
+func unpackedBound(volumes []*big.Int, weights []int64, shrinks bool, count int64, capacities resourceCapacities) int64 {
 	placeable := count
 	if !shrinks {
-		placeable = ints.Min(placeable, fit(volumes, volumeCapacity(containers)))
+		placeable = ints.Min(placeable, fit(volumes, capacities.volume))
 	}
-	payload := nativeCapacity(containers, func(container NormalisedContainer) *int64 { return container.Payload })
-	placeable = ints.Min(placeable, fit(bigInts(weights), payload))
-	if slots := nativeCapacity(containers, func(container NormalisedContainer) *int64 { return container.MaxItems }); slots != nil {
+	placeable = ints.Min(placeable, fit(bigInts(weights), capacities.payload))
+	if slots := capacities.slots; slots != nil {
 		if slots.Cmp(big.NewInt(count)) >= 0 {
 			placeable = ints.Min(placeable, count)
 		} else {
@@ -303,7 +410,6 @@ func nativeCapacity(containers []NormalisedContainer, limit func(NormalisedConta
 			continue
 		}
 		total.Add(total, new(big.Int).Mul(big.NewInt(*value), big.NewInt(*container.Quantity)))
-		guardSum(total, "container capacity")
 	}
 	return total
 }

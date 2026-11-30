@@ -91,7 +91,7 @@ func (s *ExactSmallSolver) PackOne(container *domain.Container, sequence int64, 
 	}
 	// Proves only the maximum item count reachable through the generated points; it stops at
 	// the first full packing and does not minimise the rest of the objective vector.
-	return SingleContainerSolution{State: search.best, Unpacked: unpacked, TimeLimitReached: deadline.Expired()}
+	return SingleContainerSolution{State: search.best, Unpacked: unpacked, TimeLimitReached: deadline.Stopped()}
 }
 
 // exactSearch is one branch-and-bound run; its incumbent is mutable per-call state.

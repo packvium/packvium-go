@@ -14,9 +14,10 @@ import (
 // solverNames are the built-in solvers in registration order.
 var solverNames = []string{"grid", "extreme_points", "homogeneous_blocks", "layer", "maximal_spaces", "exact_small"}
 
-// SolverOrchestrator runs the portfolio: every solver over every distinct item order, each
-// start on its own slice of the deadline, sequentially and in a fixed order, so the ranked
-// answer never depends on scheduling.
+// SolverOrchestrator runs the portfolio: every solver over every distinct item order,
+// sequentially and in a fixed order, so the ranked answer never depends on scheduling. Each
+// start gets its own slice of the deadline, or, under an effort budget, the whole of what is
+// left, the clock then being only the request's fuse.
 type SolverOrchestrator struct {
 	customConstraints []constraint.PlacementConstraint
 	customOrders      []ItemOrderStrategy
@@ -83,14 +84,10 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 			current = refined
 		}
 		stats := &SearchStats{}
-		slice := deadline.Slice(int64(len(starts) - position))
-		if budget != nil {
-			slice = slice.WithEffort(budget, stats)
-		}
+		slice := startBudget(deadline, budget, stats, int64(len(starts)-position))
 		startConfig := startConfigFor(current.orderName, cfg)
 		outcome := o.acrossContainers(current.solver, current.order, containers, startConfig, stats, slice, preloaded)
-		effortReached := slice.EffortExceeded()
-		wallReached := outcome.reached && slice.RemainingNS() <= 0
+		wallReached, effortReached := limitsReached(outcome.reached, slice.EffortStopped(), slice.RemainingNS())
 		unpacked := outcome.unpacked
 		if effortReached {
 			unpacked = relabelEffort(unpacked)
@@ -109,6 +106,27 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 		}
 	}
 	return o.finishPortfolio(items, containers, deadline, results, records, preloaded)
+}
+
+// startBudget is the deadline one start runs under. Without an effort budget each start gets
+// an even share of what is left, so a slow start cannot starve the rest. Under one the clock
+// is only the request's fuse: every start gets all that is left, and the clock stops the
+// search only as a whole, so the portfolio-wide deadline and time_limit_reached say it did. A
+// slice would let a start the clock cut lose quietly, making a budgeted answer depend on the
+// machine's speed.
+func startBudget(deadline *Deadline, budget *config.EffortBudget, stats *SearchStats, startsLeft int64) *Deadline {
+	if budget == nil {
+		return deadline.Slice(startsLeft)
+	}
+	return deadline.WithEffort(budget, stats)
+}
+
+// limitsReached is which limit cut a start, as (wall clock, effort budget): at most one, and
+// only for a start that was cut. The effort budget is named only when a poll found it spent
+// and the search stopped there, not when a finished start used exactly its budget.
+func limitsReached(reached, effortStopped bool, remainingNS int64) (wall, effort bool) {
+	effort = reached && effortStopped
+	return reached && !effort && remainingNS <= 0, effort
 }
 
 func relabelEffort(unpacked []domain.UnpackedItem) []domain.UnpackedItem {
@@ -469,29 +487,11 @@ func (o *SolverOrchestrator) defaultSolvers(items []domain.ItemInstance, cfg *co
 		NewLayerSolver(o.customConstraints, o.scorer)}
 }
 
-// recordRootBound computes the request-level lower bound once, at the root of an exact_small
-// or plan-beam start, for the default objective only. Nothing downstream reads it yet.
-func recordRootBound(solver SingleContainerSolver, beam bool, items []domain.ItemInstance,
-	containers []*domain.Container, cfg *config.PackingConfig, stats *SearchStats) {
-	if stats.objectiveLowerBound != nil || (!beam && solver.Name() != "exact_small") || cfg.Objective() != "default" {
-		return
-	}
-	// Its unused-volume and height keys are ratios against a declared size, and a
-	// made-to-measure box has none until it is cut: the bound would not be admissible.
-	for _, container := range containers {
-		if container.MadeToMeasure() != nil {
-			return
-		}
-	}
-	stats.SetObjectiveLowerBound(ComputeObjectiveBounds(items, containers))
-}
-
 func (o *SolverOrchestrator) acrossContainers(solver SingleContainerSolver, items []domain.ItemInstance,
 	containers []*domain.Container, cfg *config.PackingConfig, stats *SearchStats, deadline *Deadline,
 	preloaded []*domain.PackedContainer) planOutcome {
 	_, defaultSelector := o.customSelector.(DefaultContainerSelector)
 	beam := cfg.ContainerPlanBeamWidth() > 1 && (o.customSelector == nil || defaultSelector)
-	recordRootBound(solver, beam, items, containers, cfg, stats)
 	selector := o.customSelector
 	if selector == nil {
 		selector = DefaultContainerSelector{}

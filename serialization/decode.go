@@ -69,12 +69,8 @@ func decodeChecked(request map[string]interface{}) (*DecodedRequest, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A null length unit is millimetres, as an omitted one is.
 	unit := unitsBlock.text("length", "mm")
-	if length, present := unitsBlock["length"]; present && length == nil {
-		// The reference reads a null unit as a value and fails on it; this is the refusal the
-		// other ports give.
-		return nil, errors.New("unsupported length unit: None")
-	}
 	configuration, err := child(fields, "configuration")
 	if err != nil {
 		return nil, err
@@ -135,14 +131,18 @@ func decodeChecked(request map[string]interface{}) (*DecodedRequest, error) {
 
 // DecodeItems reads only the item types of a wire request, in its own length unit: what a
 // caller needs to size a box from an item type before deciding whether to solve at all. A
-// request with no items has none, as in the reference; Decode is what refuses one.
+// request with no items has none, as in the reference; Decode is what refuses one. A units
+// block that is not an object, or a length unit outside the list, is refused as the request
+// rules refuse it.
 func DecodeItems(raw interface{}) ([]*domain.Item, error) {
 	request, ok := raw.(map[string]interface{})
 	if !ok {
 		return nil, errors.New("request must be an object")
 	}
 	fields := object(request)
-	unitsBlock, err := child(fields, "units")
+	// The unit is admitted before any measure is read, with the ordinary request's error and
+	// field.
+	unit, err := checkUnits(request["units"])
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func DecodeItems(raw interface{}) ([]*domain.Item, error) {
 	}
 	items := make([]*domain.Item, 0, len(entries))
 	for _, entry := range entries {
-		item, err := decodeItem(entry, unitsBlock.text("length", "mm"))
+		item, err := decodeItem(entry, unit)
 		if err != nil {
 			return nil, err
 		}

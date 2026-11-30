@@ -139,7 +139,11 @@ func (g GridSolver) PackOne(container *domain.Container, sequence int64, items [
 	for _, item := range placedSlice {
 		sameDeclaredType = sameDeclaredType && item.Item().ID() == placedSlice[0].Item().ID()
 	}
-	if total > 0 && !cfg.RequirePlacementCoordinates() && nestingTicks == 0 && sameDeclaredType {
+	// The compact form counts the whole lattice in one step, so it is taken only when the
+	// budget covers it; otherwise the per-item loop below places the same lattice one counted
+	// item at a time and stops on the limit, never past it.
+	if total > 0 && !cfg.RequirePlacementCoordinates() && nestingTicks == 0 && sameDeclaredType &&
+		deadline.effortRoom(stats, total, total, 1) {
 		// Compact form: the lattice already determines every coordinate, so the per-instance
 		// loop is skipped. Only for one declared id, which the summary records.
 		summary, err := domain.NewLatticeSummary(domain.LatticeSummary{

@@ -245,6 +245,37 @@ func TestAnUnpreservedResolveMustSayWhichLockFailed(t *testing.T) {
 	}
 }
 
+// ------------------------------------------------------------ the request's own unit
+
+// The unit is admitted before any item is read, with the ordinary request's reason and field.
+func TestResolveReportsTheRequestUnitBeforeReadingItems(t *testing.T) {
+	for _, length := range []interface{}{"furlong", "", int64(25), true, map[string]interface{}{"unit": "mm"},
+		[]interface{}{"mm"}} {
+		request := eightCubes(t)
+		request["units"] = map[string]interface{}{"length": length}
+		for _, malformedItem := range []bool{false, true} {
+			if malformedItem {
+				delete(request["items"].([]interface{})[0].(map[string]interface{}), "dimensions")
+			}
+			_, err := ResolveWithLocks(request, nil, nil)
+			var refused *domain.InvalidRequestError
+			if !errors.As(err, &refused) || refused.Reason != "invalid_unit" || refused.Field != "/units/length" {
+				t.Errorf("%v (item malformed %v): %v", length, malformedItem, err)
+			}
+		}
+	}
+}
+
+func TestResolveReadsNullUnitsAsMillimetres(t *testing.T) {
+	for _, units := range []interface{}{nil, map[string]interface{}{}, map[string]interface{}{"length": nil}} {
+		request := eightCubes(t)
+		request["units"] = units
+		if placed := count(resolve(t, request).Result()); placed != 8 {
+			t.Errorf("%v: %d placed", units, placed)
+		}
+	}
+}
+
 // ------------------------------------- a lock outside the container is inert, not fatal
 
 // A lock is offered to every container in the solve. Without the reach test, a lock whose box
@@ -252,7 +283,8 @@ func TestAnUnpreservedResolveMustSayWhichLockFailed(t *testing.T) {
 // missing instead and the load is untouched.
 func TestALockThatCannotApplyToThisContainerDoesNotEmptyIt(t *testing.T) {
 	resolved := resolve(t, eightCubes(t), lock(t, 0, "cube", "LWH", 2*mm100, 0, 0))
-	if resolved.Preserved() || count(resolved.Result()) != 8 || resolved.Result()["status"] != "feasible" {
+	// Eight cubes fill the box exactly, which the bound proves: the load is untouched.
+	if resolved.Preserved() || count(resolved.Result()) != 8 || resolved.Result()["status"] != "optimal" {
 		t.Fatalf("preserved=%v, %d placed, %v", resolved.Preserved(), count(resolved.Result()), resolved.Result()["status"])
 	}
 }

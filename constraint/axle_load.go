@@ -25,14 +25,52 @@ type AxleReactions struct {
 	RearNumerator  *big.Int
 }
 
+// AxleTotals are the exact sums behind the two-axle check: the gross weight and the doubled
+// longitudinal moment, tare included. Summed once per placed scene, they take each candidate
+// in O(1).
+type AxleTotals struct {
+	weight, doubledWeightedX *big.Int
+}
+
+// PlacedAxleTotals is the container's tare plus every placement, each at its envelope's
+// centre: the sums Reactions forms over the placements' units. O(n).
+func PlacedAxleTotals(container *domain.Container, placements []domain.Placement) AxleTotals {
+	units, tare := Units(placements), container.TareWeight().Ticks()
+	return AxleTotals{totalWeight(units, tare), doubledWeightedX(units, tare, container.InnerDimensions().Length().Ticks())}
+}
+
+// plus is the sums with one more box of weightTicks at its centre. O(1).
+func (t AxleTotals) plus(box domain.Box, weightTicks int64) AxleTotals {
+	centre := ints.AddExact(ints.MulExact(2, box.Origin().X()), box.Dimensions().Length().Ticks())
+	weight := big.NewInt(weightTicks)
+	return AxleTotals{new(big.Int).Add(t.weight, weight),
+		new(big.Int).Add(t.doubledWeightedX, new(big.Int).Mul(weight, big.NewInt(centre)))}
+}
+
+// exceeded is the first axle, front then rear, bearing more than its own limit under these
+// sums.
+func (t AxleTotals) exceeded(axles [2]domain.Axle) *Violation {
+	reactions := reactionsOf(axles, t.weight, t.doubledWeightedX)
+	if overLimit(axles[0], reactions.FrontNumerator, reactions.Denominator) {
+		return &Violation{"axle_overloaded", "front"}
+	}
+	if overLimit(axles[1], reactions.RearNumerator, reactions.Denominator) {
+		return &Violation{"axle_overloaded", "rear"}
+	}
+	return nil
+}
+
 // Reactions takes load units rather than placements, because a placement-time candidate has
 // none yet. A unit's box is its envelope, whose centre coincides with the physical item's
 // because clearance pads both sides of every axis equally. Tare contributes at the doubled
 // x-coordinate tareDoubledCenterX, which keeps an odd half tick exact.
 func Reactions(axles [2]domain.Axle, units []LoadUnit, tareWeightTicks, tareDoubledCenterX int64) AxleReactions {
+	return reactionsOf(axles, totalWeight(units, tareWeightTicks), doubledWeightedX(units, tareWeightTicks, tareDoubledCenterX))
+}
+
+func reactionsOf(axles [2]domain.Axle, total, weightedX *big.Int) AxleReactions {
 	frontX, rearX := big.NewInt(axles[0].Position().Ticks()), big.NewInt(axles[1].Position().Ticks())
-	twoTotal := new(big.Int).Lsh(totalWeight(units, tareWeightTicks), 1)
-	weightedX := doubledWeightedX(units, tareWeightTicks, tareDoubledCenterX)
+	twoTotal := new(big.Int).Lsh(total, 1)
 	denominator := new(big.Int).Lsh(new(big.Int).Sub(rearX, frontX), 1)
 	front := new(big.Int).Mul(twoTotal, rearX)
 	front.Sub(front, weightedX)
@@ -43,14 +81,8 @@ func Reactions(axles [2]domain.Axle, units []LoadUnit, tareWeightTicks, tareDoub
 
 // AxleLoadExceeded is the first axle, front then rear, bearing more than its own limit.
 func AxleLoadExceeded(axles [2]domain.Axle, units []LoadUnit, tareWeightTicks, tareDoubledCenterX int64) *Violation {
-	reactions := Reactions(axles, units, tareWeightTicks, tareDoubledCenterX)
-	if overLimit(axles[0], reactions.FrontNumerator, reactions.Denominator) {
-		return &Violation{"axle_overloaded", "front"}
-	}
-	if overLimit(axles[1], reactions.RearNumerator, reactions.Denominator) {
-		return &Violation{"axle_overloaded", "rear"}
-	}
-	return nil
+	return AxleTotals{totalWeight(units, tareWeightTicks), doubledWeightedX(units, tareWeightTicks, tareDoubledCenterX)}.
+		exceeded(axles)
 }
 
 func overLimit(axle domain.Axle, numerator, denominator *big.Int) bool {

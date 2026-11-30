@@ -73,6 +73,9 @@ func (p *Packer) PackWithFixedPlacements(items []*domain.Item, containers []*dom
 	if err != nil {
 		return nil, err
 	}
+	// Once per pack, from the request alone and before the first solver runs, so whether a
+	// result states a bound never depends on which solver won or how much time was left.
+	bound := p.objectiveBound(request)
 	clock := p.clock
 	if clock == nil {
 		clock = algorithm.MonotonicClock()
@@ -86,7 +89,7 @@ func (p *Packer) PackWithFixedPlacements(items []*domain.Item, containers []*dom
 	}
 	ranked := make([]*result.PackingResult, 0, len(portfolio.Solutions))
 	for _, raw := range portfolio.Solutions {
-		one, err := p.rank(raw, request, portfolio.Starts, scorer, deadline)
+		one, err := p.rank(raw, request, portfolio.Starts, scorer, deadline, bound)
 		if err != nil {
 			return nil, err
 		}
@@ -173,8 +176,18 @@ func unratedWeight(unpriceable *algorithm.Unpriceable) error {
 		unpriceable.ContainerID, unpriceable.BilledGrams, unpriceable.LastBracketG)}
 }
 
+// objectiveBound is the request's lower bound in the objective's score order, over every
+// instance, fixed placements included, or nil. A custom solution scorer ranks by positions
+// the bound knows nothing about, so it gets none.
+func (p *Packer) objectiveBound(request *domain.PackingRequest) []int64 {
+	if p.scorer != nil {
+		return nil
+	}
+	return algorithm.ObjectiveBoundFor(request.Instances(), request.Containers(), p.cfg.Objective())
+}
+
 func (p *Packer) rank(raw algorithm.RawSolution, request *domain.PackingRequest, records []result.StartRecord,
-	scorer algorithm.SolutionScorer, deadline *algorithm.Deadline) (*result.PackingResult, error) {
+	scorer algorithm.SolutionScorer, deadline *algorithm.Deadline, bound []int64) (*result.PackingResult, error) {
 	score := []int64(scorer.Score(raw))
 	status := statusOf(raw)
 	var warnings []string
@@ -203,8 +216,50 @@ func (p *Packer) rank(raw algorithm.RawSolution, request *domain.PackingRequest,
 		CandidatesEvaluated: raw.Stats.CandidatesEvaluated, PlacementsAttempted: raw.Stats.PlacementsAttempted,
 		Metrics: raw.Stats.Metrics(),
 	}
-	return result.NewPackingResult(status, raw.Containers, raw.Unpacked, report, score, warnings, termination,
-		p.cfg.Objective()), nil
+	return statedOptimality(result.NewPackingResult(status, raw.Containers, raw.Unpacked, report, score, warnings,
+		termination, p.cfg.Objective()), bound), nil
+}
+
+// statedOptimality is ranked with the optimality its score states against the request's
+// bound. Attainment is the only route to optimal: a complete result whose score meets the
+// bound on every position is proven, and nothing else is, since an exhausted candidate set
+// covers only the points it generated. A result the bound does not speak for keeps the
+// optimality its status alone derives. O(1).
+func statedOptimality(ranked *result.PackingResult, bound []int64) *result.PackingResult {
+	if bound == nil || ranked.Status == result.InvalidResult {
+		return ranked
+	}
+	statement := algorithm.StatementOf(ranked.Score, bound)
+	if statement == nil {
+		return ranked
+	}
+	if ranked.Complete() && statement.Gap == nil {
+		ranked = ranked.WithStatus(result.Optimal)
+	}
+	return ranked.WithOptimality(optimalityFact(ranked.Optimality.Code(), statement))
+}
+
+// optimalityFact is the optimality code with the statement's fields, in the order the
+// reference writes them.
+func optimalityFact(code string, statement *algorithm.BoundStatement) result.ResultFact {
+	fields := []interface{}{"lower_bound", integerList(statement.LowerBound)}
+	if gap := statement.Gap; gap != nil {
+		fields = append(fields, "gap_key", int64(gap.Key), "absolute_gap", gap.AbsoluteGap)
+		if gap.Bound > 0 {
+			// Unreduced, so the pair reads as (score - bound, bound) by eye.
+			fields = append(fields, "relative_gap",
+				map[string]interface{}{"numerator": gap.AbsoluteGap, "denominator": gap.Bound})
+		}
+	}
+	return result.NewResultFactWith(code, fields...)
+}
+
+func integerList(values []int64) []interface{} {
+	out := make([]interface{}, len(values))
+	for index, value := range values {
+		out[index] = value
+	}
+	return out
 }
 
 func statusOf(raw algorithm.RawSolution) result.PackingStatus {
@@ -214,9 +269,8 @@ func statusOf(raw algorithm.RawSolution) result.PackingStatus {
 		}
 		return result.BestFound
 	}
-	if raw.Exhaustive {
-		return result.Optimal
-	}
+	// RawSolution.Exhaustive is a hint for extension scorers, not a proof: optimal comes only
+	// from attaining the request's lower bound (statedOptimality).
 	return result.Feasible
 }
 

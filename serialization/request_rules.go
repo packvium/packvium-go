@@ -350,6 +350,9 @@ func checkConfiguration(raw interface{}, unit string) error {
 	if err := optional(configuration, "clearance", where, measure(lengthMeasure, unit)); err != nil {
 		return err
 	}
+	if err := optional(configuration, "require_placement_coordinates", where, boolean); err != nil {
+		return err
+	}
 	effort := configuration["effort_budget"]
 	if effort == nil {
 		return nil
@@ -411,7 +414,17 @@ func checkItem(raw interface{}, where, unit string) error {
 		{"compression_ratio", ratio(nil)}, {"stacking_group", stackingGroupName},
 		{"accepts_stacking_groups", stackingGroupNames}, {"allowed_rotations", rotationCodesRule},
 		{"ground_contact_rule", groundContactRule}, {"shape_type", shapeTypeRule},
+		// The fields the request schema types boolean, in schema order.
+		{"keep_upright", boolean}, {"stackable", boolean}, {"must_be_on_floor", boolean},
 	})
+}
+
+// boolean admits only JSON true and false: a truthiness reading would pack "no" as yes. O(1).
+func boolean(value interface{}, field string) error {
+	if _, ok := value.(bool); !ok {
+		return refusal("wrong_type", field, "must be a boolean")
+	}
+	return nil
 }
 
 // nestingBelowHeight holds a nested copy to sinking by less than its own height, or it would

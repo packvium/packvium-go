@@ -13,7 +13,9 @@ type billing struct {
 	divisor, lengthUnit, weightUnit interface{}
 }
 
-func checkObjective(request, result interface{}, context *checkContext, fabricated *orderedMap, issues *[]ResultIssue) {
+// checkObjective holds the reported score to the recomputed one, and returns the reported score.
+func checkObjective(request, result interface{}, context *checkContext, fabricated *orderedMap,
+	issues *[]ResultIssue) []*big.Int {
 	configuration := get(request, "configuration", newJSONObject())
 	selected := get(configuration, "objective", "default")
 	reportedName := get(result, "objective", nil)
@@ -35,6 +37,7 @@ func checkObjective(request, result interface{}, context *checkContext, fabricat
 	if !same {
 		*issues = append(*issues, ResultIssue{"score_mismatch", "reported " + intList(reported) + ", recomputed " + intList(recomputed)})
 	}
+	return reported
 }
 
 func objectiveOf(result interface{}, context *checkContext, fabricated *orderedMap, name interface{}, terms billing) []*big.Int {

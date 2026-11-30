@@ -19,7 +19,8 @@ type latticeFields struct {
 
 // materializeLattices is the result with every valid summary expanded into placements; a
 // result without one is returned as it is.
-func materializeLattices(request, result interface{}, context *checkContext, issues *[]ResultIssue) interface{} {
+func materializeLattices(coordinatesRequired bool, result interface{}, context *checkContext,
+	issues *[]ResultIssue) interface{} {
 	summarized := false
 	for _, packed := range items(member(result, "containers"), "result.containers") {
 		summarized = summarized || has(packed, "lattice_summary")
@@ -28,16 +29,13 @@ func materializeLattices(request, result interface{}, context *checkContext, iss
 		return result
 	}
 	expanded := result.(*jsonObject).clone()
-	optional := isFalse(get(get(request, "configuration", newJSONObject()), "require_placement_coordinates", nil))
 	for _, packed := range items(member(expanded, "containers"), "result.containers") {
-		if placements, replace := expandLattice(packed, optional, context, issues); replace {
+		if placements, replace := expandLattice(packed, !coordinatesRequired, context, issues); replace {
 			packed.(*jsonObject).set("placements", placements)
 		}
 	}
 	return expanded
 }
-
-func isFalse(value interface{}) bool { flag, ok := value.(bool); return ok && !flag }
 
 func expandLattice(packed interface{}, optional bool, context *checkContext, issues *[]ResultIssue) ([]interface{}, bool) {
 	summary := get(packed, "lattice_summary", nil)
