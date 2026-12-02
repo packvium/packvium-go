@@ -6,13 +6,14 @@ import (
 
 	"github.com/packvium/packvium-go/config"
 	"github.com/packvium/packvium-go/domain"
+	"github.com/packvium/packvium-go/internal/admission"
 	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/pointshape"
 )
 
 // checkObjects applies the request schema's rules to a request built from objects, in the
-// JSON rules' order: configuration, each item, item ids, each container, container ids, fixed
-// placements. The constructors already refuse most of the same values but cannot know where
+// JSON rules' order: configuration, each item, item ids, each container, container ids, the
+// total weight, fixed placements. The constructors already refuse most of the same values but cannot know where
 // in a request they will sit; this names the reason and the RFC 6901 field the JSON path
 // would. Only rules the JSON path also applies are checked, so a decoded request, which passed
 // them already, is never refused here. Unordered sets (accepted stacking groups, tag limits)
@@ -36,6 +37,9 @@ func checkObjects(cfg *config.PackingConfig, items []*domain.Item, containers []
 		}
 	}
 	if err := requireUniqueIDs(requestContainerIDs(containers), "containers"); err != nil {
+		return err
+	}
+	if err := checkTotalWeight(items, containers); err != nil {
 		return err
 	}
 	for index, placement := range fixed {
@@ -77,6 +81,9 @@ func checkConfiguration(cfg *config.PackingConfig) error {
 	if err := checkIntegers(configurationIntegers(cfg), where); err != nil {
 		return err
 	}
+	if err := admission.Length(big.NewInt(cfg.Clearance().Ticks()), where+"/clearance"); err != nil {
+		return err
+	}
 	if err := ratio(cfg.MinimumSupportRatio(), where+"/minimum_support_ratio"); err != nil {
 		return err
 	}
@@ -104,9 +111,20 @@ func checkIntegers(fields []boundedInteger, where string) error {
 }
 
 func checkItem(item *domain.Item, where string) error {
-	quantity := item.Quantity()
+	if err := integer(item.Quantity(), where+"/quantity", 1); err != nil {
+		return err
+	}
+	if err := admission.Box(domain.Triple(item.Dimensions()), where+"/dimensions"); err != nil {
+		return err
+	}
+	if nesting := item.NestingHeight(); nesting != nil {
+		if err := admission.Length(big.NewInt(nesting.Ticks()), where+"/nesting_height"); err != nil {
+			return err
+		}
+	}
+	// A weight is an int64 of ticks, so it can never pass its own ceiling here.
 	if err := checkIntegers([]boundedInteger{
-		{&quantity, "quantity", 1}, {item.MaxStackedItems(), "max_stacked_items", 1},
+		{item.MaxStackedItems(), "max_stacked_items", 1},
 		{item.StopIndex(), "stop_index", 0}, {item.Value(), "value", 0},
 		{item.MaxCompressionPressureKPA(), "max_compression_pressure_kpa", 0},
 	}, where); err != nil {
@@ -129,9 +147,20 @@ func checkItem(item *domain.Item, where string) error {
 }
 
 func checkContainer(container *domain.Container, where string) error {
+	if err := checkIntegers([]boundedInteger{{container.Quantity(), "quantity", 1}}, where); err != nil {
+		return err
+	}
+	if err := admission.Box(domain.Triple(container.InnerDimensions()), where+"/inner_dimensions"); err != nil {
+		return err
+	}
+	if outer := container.OuterDimensions(); outer != nil {
+		if err := admission.Box(domain.Triple(*outer), where+"/outer_dimensions"); err != nil {
+			return err
+		}
+	}
 	cost := container.CostMinor()
 	if err := checkIntegers([]boundedInteger{
-		{container.Quantity(), "quantity", 1}, {container.MaxItems(), "max_items", 1}, {&cost, "cost_minor", 0},
+		{container.MaxItems(), "max_items", 1}, {&cost, "cost_minor", 0},
 	}, where); err != nil {
 		return err
 	}
@@ -205,7 +234,16 @@ func checkFlatBag(container *domain.Container, where string) error {
 }
 
 func checkMadeToMeasure(container *domain.Container, machine *domain.MadeToMeasure, where string) error {
-	price := where + "/made_to_measure/cost_per_square_metre_minor"
+	field := where + "/made_to_measure"
+	for _, step := range []struct {
+		name  string
+		sides [3]int64
+	}{{"minimum", machine.Minimum()}, {"increment", machine.Increment()}, {"outer_allowance", machine.OuterAllowance()}} {
+		if err := admission.Box(step.sides, field+domain.Pointer(step.name)); err != nil {
+			return err
+		}
+	}
+	price := field + "/cost_per_square_metre_minor"
 	if err := integer(machine.CostPerSquareMetreMinor(), price, 0); err != nil {
 		return err
 	}
@@ -243,6 +281,22 @@ func checkFixedPlacement(placement domain.FixedPlacement, index int) error {
 			where+".container_instance counts from 1")
 	}
 	return nil
+}
+
+// checkTotalWeight holds the items' weight times their quantities, plus the heaviest tare,
+// to the weight ceiling. O(items + containers).
+func checkTotalWeight(items []*domain.Item, containers []*domain.Container) error {
+	total := new(big.Int)
+	for _, item := range items {
+		total.Add(total, new(big.Int).Mul(big.NewInt(item.Weight().Ticks()), big.NewInt(item.Quantity())))
+	}
+	heaviest := int64(0)
+	for _, container := range containers {
+		if tare := container.TareWeight().Ticks(); tare > heaviest {
+			heaviest = tare
+		}
+	}
+	return admission.TotalWeight(total, big.NewInt(heaviest))
 }
 
 // integer is the JSON rules' integer floor over a typed value: a whole number past

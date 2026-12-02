@@ -90,7 +90,7 @@ func builtInStrategies(cfg *config.PackingConfig) []orderStrategy {
 		}},
 		{"base_area", func(item domain.ItemInstance) SortKey {
 			dimensions := item.Item().Dimensions()
-			return leadKey(item, cfg, Int(-dimensions.BaseArea()), Big(negated(dimensions.Volume())), Str(item.ID()))
+			return leadKey(item, cfg, NegatedArea(dimensions.ExactBaseArea()), Big(negated(dimensions.Volume())), Str(item.ID()))
 		}},
 		{"weight", func(item domain.ItemInstance) SortKey {
 			return leadKey(item, cfg, Int(-item.Item().Weight().Ticks()),

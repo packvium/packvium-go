@@ -373,6 +373,9 @@ func CatalogVersionInfo(document, request interface{}) (Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resolvedAt.Sign() < 0 {
+		return nil, inputError("request.resolved_at", "cannot be negative")
+	}
 	version, err := optionalInteger(fields.lookup("version"), "request.version")
 	if err != nil {
 		return nil, err
@@ -388,20 +391,7 @@ func CatalogVersionInfo(document, request interface{}) (Result, error) {
 	if err != nil {
 		return answer("catalog", nil, err)
 	}
-	if resolvedAt.Sign() < 0 {
-		// The reference builds a CatalogReference here, whose own invariant raises a
-		// ValueError outside its input-error type; it is a failure, not a refusal.
-		return nil, errNegativeResolvedAt
-	}
 	return okResult("catalog", catalogPayload(catalogID, resolved, resolvedAt)), nil
-}
-
-var errNegativeResolvedAt = &referenceError{"ValueError: resolved_at cannot be negative"}
-
-type referenceError struct{ message string }
-
-func (err *referenceError) Error() string {
-	return err.message
 }
 
 func resolveCatalog(loaded *Document, catalogID string, version, asOf *big.Int) (*CatalogVersion, error) {

@@ -38,34 +38,53 @@ func (s scale) multiplier(unit string, strict bool) (int64, error) {
 
 // ticks converts an exact quantity in `unit` to ticks.
 func (s scale) ticks(quantity Quantity, unit string, rounding Rounding) (int64, error) {
+	return s.native(s.exactTicks(quantity, unit, rounding))
+}
+
+// exactTicks converts an exact quantity in `unit` to ticks, however many: the request rules
+// hold a measure to its ceiling before any engine stores it.
+func (s scale) exactTicks(quantity Quantity, unit string, rounding Rounding) (*big.Int, error) {
 	multiplier, err := s.multiplier(unit, false)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	value, err := quantity.Rational()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	value.Mul(value, new(big.Rat).SetInt64(multiplier))
 	rounded := Round(value, rounding)
 	if rounded.Sign() < 0 {
-		return 0, refusal.New("negative_measure", s.name+" cannot be negative")
+		return nil, refusal.New("negative_measure", s.name+" cannot be negative")
 	}
-	if !rounded.IsInt64() {
+	return rounded, nil
+}
+
+// native is exact ticks as the int64 a Length or a Weight holds.
+func (s scale) native(ticks *big.Int, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	if !ticks.IsInt64() {
 		return 0, fmt.Errorf("%s exceeds the 64-bit tick range", s.name)
 	}
-	return rounded.Int64(), nil
+	return ticks.Int64(), nil
 }
 
 // parse reads a quantity that may carry its own unit suffix ("12 3/8 in", "2.5kg").
 func (s scale) parse(quantity Quantity, defaultUnit string, rounding Rounding) (int64, error) {
+	return s.native(s.parseExact(quantity, defaultUnit, rounding))
+}
+
+// parseExact is parse with the tick count unbounded.
+func (s scale) parseExact(quantity Quantity, defaultUnit string, rounding Rounding) (*big.Int, error) {
 	if quantity.IsText() {
 		groups := s.suffix.FindStringSubmatch(stripReferenceSpace(quantity.Text()))
 		if groups != nil {
-			return s.ticks(TextQuantity(stripReferenceSpace(groups[1])), groups[2], rounding)
+			return s.exactTicks(TextQuantity(stripReferenceSpace(groups[1])), groups[2], rounding)
 		}
 	}
-	return s.ticks(quantity, defaultUnit, rounding)
+	return s.exactTicks(quantity, defaultUnit, rounding)
 }
 
 // render is the `value` string of `ticks` expressed in `unit`.

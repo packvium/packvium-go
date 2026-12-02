@@ -105,7 +105,7 @@ func nestedSupporters(face *ContactGraph, units []LoadUnit, nesting []nestingEnt
 		for insertAt < len(retained) && retained[insertAt].Index < lower.index {
 			insertAt++
 		}
-		edge := ContactEdge{lower.index, lowerUnit.Box.OverlapAreaXY(upperUnit.Box)}
+		edge := contactEdge(lower.index, lowerUnit.Box.ExactOverlapAreaXY(upperUnit.Box))
 		retained = append(retained, ContactEdge{})
 		copy(retained[insertAt+1:], retained[insertAt:])
 		retained[insertAt] = edge
@@ -239,7 +239,15 @@ func (g *LoadSupportGraph) NonStackableFailure(placements []domain.Placement, it
 type DirectSupport struct {
 	Index int
 	Box   domain.Box
-	Area  int64
+	// Area is ExactArea clamped to int64.
+	//
+	// Deprecated: a contact past a few kilometres leaves int64; read ExactArea.
+	Area      int64
+	ExactArea domain.Area
+}
+
+func directSupport(index int, box domain.Box, area domain.Area) DirectSupport {
+	return DirectSupport{Index: index, Box: box, Area: area.Saturated(), ExactArea: area}
 }
 
 // DirectSupportView is a candidate's support surfaces (every box whose top meets its base)
@@ -263,11 +271,23 @@ func (v DirectSupportView) SupporterBoxes() []domain.Box {
 	return boxes
 }
 
-// SupportingArea is the total contact area of the supporters.
+// SupportingArea is the total contact area of the supporters; an overflow panics.
+//
+// Deprecated: a contact past a few kilometres leaves int64; use ExactSupportingArea.
 func (v DirectSupportView) SupportingArea() int64 {
-	total := int64(0)
+	total, fits := v.ExactSupportingArea().Int64()
+	if !fits {
+		panic(ints.Overflow{Operation: "addition"})
+	}
+	return total
+}
+
+// ExactSupportingArea is the total contact area of the supporters, exact at every admitted
+// size: they never overlap, so it is at most the candidate's base. O(s).
+func (v DirectSupportView) ExactSupportingArea() domain.Area {
+	var total domain.Area
 	for _, support := range v.supporters {
-		total = ints.AddExact(total, support.Area)
+		total = total.Add(support.ExactArea)
 	}
 	return total
 }
@@ -303,8 +323,8 @@ func CandidateView(placements []domain.Placement, item domain.ItemInstance, box 
 		other := placement.EnvelopeBox()
 		if other.Z2() == box.Origin().Z() {
 			surfaces = append(surfaces, surfaceEntry{index, other})
-			if area := other.OverlapAreaXY(box); area > 0 {
-				supporters = append(supporters, DirectSupport{index, other, area})
+			if area := other.ExactOverlapAreaXY(box); area.Sign() > 0 {
+				supporters = append(supporters, directSupport(index, other, area))
 			}
 		}
 		if depth != nil && sameNestingColumn(placement, item, box) && other.Origin().Z() < box.Origin().Z() &&
@@ -341,7 +361,7 @@ func CandidateView(placements []domain.Placement, item domain.ItemInstance, box 
 	}
 	keptSupporters = append(keptSupporters, DirectSupport{})
 	copy(keptSupporters[supporterAt+1:], keptSupporters[supporterAt:])
-	keptSupporters[supporterAt] = DirectSupport{predecessor.index, predecessor.box, predecessor.box.OverlapAreaXY(box)}
+	keptSupporters[supporterAt] = directSupport(predecessor.index, predecessor.box, predecessor.box.ExactOverlapAreaXY(box))
 	return newDirectSupportView(keptSurfaces, keptSupporters)
 }
 

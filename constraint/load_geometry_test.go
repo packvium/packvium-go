@@ -37,8 +37,8 @@ func TestContactGraphFindsFaceContactInIndexOrder(t *testing.T) {
 	if len(graph.Supporters(0)) != 0 || len(graph.Children(4)) != 0 {
 		t.Fatalf("unexpected edges: %v %v", graph.Supporters(0), graph.Children(4))
 	}
-	assertEqual(t, []ContactEdge{{0, 50}, {1, 50}}, graph.Supporters(2))
-	assertEqual(t, []ContactEdge{{2, 20}}, graph.Supporters(3))
+	assertEqual(t, []ContactEdge{contactEdge(0, domain.AreaOf(50, 1)), contactEdge(1, domain.AreaOf(50, 1))}, graph.Supporters(2))
+	assertEqual(t, []ContactEdge{contactEdge(2, domain.AreaOf(20, 1))}, graph.Supporters(3))
 	assertEqual(t, []int{2}, graph.Children(0))
 	assertEqual(t, []int{3}, graph.Children(2))
 }

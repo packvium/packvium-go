@@ -31,7 +31,7 @@ func (DefaultCandidateScorer) Score(state *ContainerState, point domain.Point, e
 	rx := inner.Length().Ticks() - (point.X() + envelope.Length().Ticks())
 	ry := inner.Width().Ticks() - (point.Y() + envelope.Width().Ticks())
 	rz := inner.Height().Ticks() - top
-	return SortKey{Int(point.Z()), Int(ints.Max(state.MaxZ, top)), Int(ints.AddExact(ints.MulExact(rx, ry), rz)),
+	return SortKey{Int(point.Z()), Int(ints.Max(state.MaxZ, top)), Area(domain.AreaOf(rx, ry).Add(domain.AreaOf(rz, 1))),
 		Int(point.Y()), Int(point.X())}
 }
 

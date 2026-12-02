@@ -1,6 +1,7 @@
 package algorithm
 
 import (
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -343,6 +344,18 @@ func (p plan) copySequences() map[string]int64 {
 	return copied
 }
 
+// planNodeLimit is the plan beam's node budget: at least one trial per container type for
+// every plan the beam keeps, so a beam wider than its configured limit still compares every
+// type rather than committing to the first in static order. A product past int64 is a
+// budget no search reaches, so it saturates. O(1).
+func planNodeLimit(cfg *config.PackingConfig, containerTypes int) int64 {
+	width, types := cfg.ContainerPlanBeamWidth(), int64(containerTypes)
+	if types > 0 && width > math.MaxInt64/types {
+		return math.MaxInt64
+	}
+	return ints.Max(cfg.ContainerPlanNodeLimit(), width*types)
+}
+
 // plans is a beam over whole container plans. Each level expands every plan by every
 // container type, keeps the best per (remaining items, inventory) signature, and ranks by an
 // admissible bound. O(levels * width * c * S) with the node limit as a hard cap.
@@ -356,7 +369,8 @@ func (p *containerPlanner) plans(solver SingleContainerSolver, items []domain.It
 	nodes := int64(0)
 	maximum := maximumContainers(containers, items, cfg)
 	ordered := orderedContainers(containers)
-	for len(beam) > 0 && nodes < cfg.ContainerPlanNodeLimit() {
+	nodeLimit := planNodeLimit(cfg, len(containers))
+	for len(beam) > 0 && nodes < nodeLimit {
 		var expansions []plan
 		for _, current := range beam {
 			if len(current.remaining) == 0 || int64(len(current.packed)) >= maximum {
@@ -365,7 +379,7 @@ func (p *containerPlanner) plans(solver SingleContainerSolver, items []domain.It
 				continue
 			}
 			for _, container := range ordered {
-				if nodes >= cfg.ContainerPlanNodeLimit() {
+				if nodes >= nodeLimit {
 					break
 				}
 				if deadline.Expired() {

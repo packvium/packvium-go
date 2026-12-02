@@ -275,6 +275,7 @@ func checkContainer(packed interface{}, spec *containerSpec, context *checkConte
 	supporters, directAbove := supportGraph(entries)
 	checkSupportAndLoad(entries, supporters, directAbove, globalSupport, issues)
 	loads := propagateLoad(entries, supporters)
+	checkStackTopLoad(entries, loads, issues)
 	if spec.maxStackDensity != nil {
 		checkStackDensity(label, entries, loads, spec.maxStackDensity, issues)
 	}
@@ -369,8 +370,14 @@ func checkVolumes(packed interface{}, label *packedLabel, placements []interface
 	for first := 0; first < len(byID.values); first++ {
 		for second := first + 1; second < len(byID.values); second++ {
 			left, right := byID.values[first].(*placementEntry), byID.values[second].(*placementEntry)
-			if validNesting(left, right) {
-				used = sub(used, mul(mul(left.spec.nestingHeight, left.envelope.length), left.envelope.width))
+			if !validNesting(left, right) {
+				continue
+			}
+			// The envelopes sink by the nesting height; the items themselves overlap by twice
+			// the clearance less, over their own footprint.
+			twice := mul(bi(2), context.clearance)
+			if overlap := sub(left.spec.nestingHeight, twice); overlap.Sign() > 0 {
+				used = sub(used, mul(mul(overlap, sub(left.envelope.length, twice)), sub(left.envelope.width, twice)))
 			}
 		}
 	}

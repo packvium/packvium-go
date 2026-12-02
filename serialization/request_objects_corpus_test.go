@@ -34,12 +34,23 @@ const (
 	asLetters   = "the decoder reads text as the sequence of its letters, so the objects hold other values"
 	outputUnits = "the output units are arguments of the encoder, not part of the objects packed"
 	requestUnit = "the request's length unit is an argument of each measure, not an object packed"
-	typedBool   = "a Go Item and PackingConfig hold the flag as a bool, which holds only true or false; " + coerced
+	beyondInt64 = "a Go Length and Weight hold their ticks as an int64, so a constructor refuses a " +
+		"value past 2^63 - 1 ticks before the packer reaches the ceiling"
+	typedBool = "a Go Item and PackingConfig hold the flag as a bool, which holds only true or false; " + coerced
 )
 
 // notObjects are the cases with no object form: the value cannot be held, or the decoder
 // changes it. The reference's list, with the reasons worded for Go's types.
 var notObjects = map[string]string{
+	"obstacle-origin-false":                                "a Point cannot hold a boolean instead of its coordinates",
+	"obstacle-origin-zero":                                 "a Point cannot hold a number instead of its coordinates",
+	"obstacle-origin-nonempty-list":                        "a Point cannot hold a list instead of its coordinates",
+	"obstacle-origin-empty-string":                         "a Point cannot hold text instead of its coordinates",
+	"obstacle-additional-origin-false":                     "a Point cannot hold a boolean instead of its coordinates",
+	"obstacle-additional-origin-zero":                      "a Point cannot hold a number instead of its coordinates",
+	"obstacle-additional-origin-nonempty-list":             "a Point cannot hold a list instead of its coordinates",
+	"obstacle-additional-origin-empty-string":              "a Point cannot hold text instead of its coordinates",
+	"obstacle-additional-boxes-not-list":                   "an Obstacle holds its additional boxes as a slice",
 	"request-not-object":                                   "a request that is not an object has no objects",
 	"items-missing":                                        "the packer takes the items as an argument",
 	"items-not-list":                                       "the packer takes the items as a slice of *Item",
@@ -103,7 +114,35 @@ var typedOnly = map[string]string{
 	"configuration-boolean-before-items":        typedBool,
 }
 
+// weightFields are the weights the corpus writes past their ceiling and as a JSON number past
+// 2^53 - 1.
+var weightFields = []string{"item.weight", "item.max_top_load", "container.tare_weight",
+	"container.max_payload", "container.max_stack_density", "container.made_to_measure.tare_per_square_metre"}
+
 func init() {
+	for _, name := range []string{"item-side-whole-beyond-exact", "item-side-beyond-native-integers",
+		"item-side-vast-mixed-fraction", "item-side-vast-with-a-unit-suffix"} {
+		typedOnly[name] = beyondInt64
+	}
+	for _, field := range weightFields {
+		typedOnly[field+"=2^63 ticks"] = beyondInt64
+		differentOnPurpose[field+"=2^53 as a number"] = "a JSON number past 2^53 - 1 is a rule of the " +
+			"JSON text; an object holds the exact integer"
+	}
+	ceilingSecond := []string{"item.nesting_height=2^53 ticks", "container.obstacles.dimensions.length=2^53 ticks"}
+	for _, axis := range []string{"length", "width", "height"} {
+		ceilingSecond = append(ceilingSecond, "container.made_to_measure.minimum."+axis+"=2^53 ticks")
+	}
+	for _, axis := range []string{"length", "height"} {
+		ceilingSecond = append(ceilingSecond, "container.made_to_measure.increment."+axis+"=2^53 ticks")
+	}
+	for _, axis := range []string{"x", "y", "z"} {
+		ceilingSecond = append(ceilingSecond, "container.obstacles.origin."+axis+"=2^53 ticks")
+	}
+	for _, name := range ceilingSecond {
+		differentOnPurpose[name] = "a length past the admission ceiling also breaks its constructor's own " +
+			"rule, which refuses it as the object is built, before the packer reaches the ceiling"
+	}
 	for _, field := range []string{"item-keep-upright", "item-stackable", "item-must-be-on-floor",
 		"configuration-require-placement-coordinates"} {
 		for _, value := range []string{"text", "text-true", "zero", "one", "list"} {
@@ -126,9 +165,9 @@ var differentOnPurpose = map[string]string{
 }
 
 // skipped is pinned, so the skip set cannot grow without this line changing too: the
-// reference's 62 but the two units-length cases Go refuses alike on both paths, and the 24
+// reference's 87 but the two units-length cases Go refuses alike on both paths, and the 34
 // typedOnly.
-const skipped = 84
+const skipped = 119
 
 type corpusCase struct {
 	name    string
@@ -139,7 +178,7 @@ func requestErrorCorpus(t *testing.T) []corpusCase {
 	t.Helper()
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.8.0"
+		ref = "v1.9.0"
 	}
 	content, err := exec.Command("git", "show", ref+":"+corpusPath).Output()
 	if err != nil {

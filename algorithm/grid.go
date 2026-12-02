@@ -2,6 +2,8 @@ package algorithm
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"sort"
 	"strings"
 
@@ -112,6 +114,7 @@ type lattice struct {
 	rotation           domain.Rotation
 	physical, envelope domain.Dimensions
 	nx, ny, layerStep  int64
+	nestingTicks       int64
 	capacity           int64
 }
 
@@ -214,11 +217,7 @@ func bestLattice(container *domain.Container, prototype *domain.Item, cfg *confi
 		nx := inner.Length().Ticks() / envelope.Length().Ticks()
 		ny := inner.Width().Ticks() / envelope.Width().Ticks()
 		layerStep := envelope.Height().Ticks() - nestingTicks
-		innerHeight := inner.Height().Ticks()
-		nz := int64(0)
-		if innerHeight >= envelope.Height().Ticks() {
-			nz = (innerHeight-envelope.Height().Ticks())/layerStep + 1
-		}
+		nz := domain.ColumnLayers(inner.Height().Ticks(), envelope.Height().Ticks(), nestingTicks)
 		if singleLayer {
 			nz = ints.Min(nz, 1)
 		}
@@ -232,30 +231,51 @@ func bestLattice(container *domain.Container, prototype *domain.Item, cfg *confi
 		if limit := prototype.MaxStackedItems(); limit != nil {
 			nz = ints.Min(nz, *limit+1)
 		}
-		capacity := latticeCapacity(container, prototype, ints.MulExact(ints.MulExact(nx, ny), nz))
-		score := SortKey{Int(-capacity), Big(envelope.Volume()), Str(string(oriented.Rotation))}
+		// Exact: 1-tick items in a kilometre container hold more cells than an int64 counts.
+		cells := new(big.Int).Mul(big.NewInt(nx), big.NewInt(ny))
+		capacity := latticeCapacity(container, prototype, cells.Mul(cells, big.NewInt(nz)))
+		score := SortKey{Big(new(big.Int).Neg(capacity)), Big(envelope.Volume()), Str(string(oriented.Rotation))}
 		if bestScore == nil || score.Compare(bestScore) < 0 {
 			bestScore = score
-			best = lattice{oriented.Rotation, physical, envelope, nx, ny, layerStep, capacity}
+			best = lattice{oriented.Rotation, physical, envelope, nx, ny, layerStep, nestingTicks, saturatedInt64(capacity)}
 		}
 	}
 	return best
 }
 
-func latticeCapacity(container *domain.Container, prototype *domain.Item, cells int64) int64 {
+// latticeCapacity is the cells capped by the container's item, payload and tag limits. The
+// result is cells itself or a new value; cells is never modified after it is returned. O(t)
+// for t tags.
+func latticeCapacity(container *domain.Container, prototype *domain.Item, cells *big.Int) *big.Int {
 	capacity := cells
+	limitTo := func(limit int64) {
+		if capacity.Cmp(big.NewInt(limit)) > 0 {
+			capacity = big.NewInt(limit)
+		}
+	}
 	if limit := container.MaxItems(); limit != nil {
-		capacity = ints.Min(capacity, *limit)
+		limitTo(*limit)
 	}
 	if payload := container.MaxPayload(); payload != nil && prototype.Weight().Ticks() > 0 {
-		capacity = ints.Min(capacity, payload.Ticks()/prototype.Weight().Ticks())
+		limitTo(payload.Ticks() / prototype.Weight().Ticks())
 	}
 	for _, tag := range prototype.Tags().Sorted() {
 		if limit, ok := container.TagLimit(tag); ok {
-			capacity = ints.Min(capacity, limit)
+			limitTo(limit)
 		}
 	}
 	return capacity
+}
+
+// saturatedInt64 is value clamped to int64: a capacity only ever compared with an item count.
+func saturatedInt64(value *big.Int) int64 {
+	if value.IsInt64() {
+		return value.Int64()
+	}
+	if value.Sign() < 0 {
+		return math.MinInt64
+	}
+	return math.MaxInt64
 }
 
 func layOut(state *ContainerState, items []domain.ItemInstance, best lattice, total int64, cfg *config.PackingConfig,
@@ -268,8 +288,9 @@ func layOut(state *ContainerState, items []domain.ItemInstance, best lattice, to
 		}
 		stats.SearchNodesExpanded++
 		stats.CandidatePointsConsidered++
-		x, y, z := index%best.nx, index/best.nx%best.ny, index/(best.nx*best.ny)
-		point := domain.MustPoint(x*best.envelope.Length().Ticks(), y*best.envelope.Width().Ticks(), z*best.layerStep)
+		x, y, z := index%best.nx, index/best.nx%best.ny, domain.LatticeLayer(index, best.nx, best.ny)
+		point := domain.MustPoint(x*best.envelope.Length().Ticks(), y*best.envelope.Width().Ticks(),
+			domain.ColumnLayerZ(z, best.envelope.Height().Ticks(), best.nestingTicks))
 		position := domain.MustPoint(point.X()+clearance, point.Y()+clearance, point.Z()+clearance)
 		// A mixed-declared-type lattice shares footprints, not rotation labels, so the stored
 		// rotation is looked up per item.

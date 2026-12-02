@@ -566,5 +566,5 @@ func SupportRatio(state *ContainerState, item domain.ItemInstance, candidate Can
 	}
 	box := domain.NewBox(candidate.Point, candidate.EnvelopeDimensions)
 	support := constraint.CandidateView(state.Placements, item, box)
-	return float64(support.SupportingArea()) / float64(candidate.EnvelopeDimensions.BaseArea())
+	return support.ExactSupportingArea().Ratio(candidate.EnvelopeDimensions.ExactBaseArea())
 }

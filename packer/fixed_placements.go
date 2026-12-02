@@ -272,7 +272,7 @@ func supportRatio(others []domain.Placement, placement domain.Placement) float64
 		return 1.0
 	}
 	support := constraint.CandidateView(others, placement.Instance(), placement.EnvelopeBox())
-	return float64(support.SupportingArea()) / float64(placement.EnvelopeDimensions().BaseArea())
+	return support.ExactSupportingArea().Ratio(placement.EnvelopeDimensions().ExactBaseArea())
 }
 
 func requireValidAlone(request *domain.PackingRequest, packed []*domain.PackedContainer, minimumSupportRatio float64,

@@ -112,3 +112,9 @@ func (a Int128) QuoSmall(divisor uint64) Int128 {
 	lo, _ := bits.Div64(remainder, a.lo, divisor)
 	return Int128{hi: int64(hi), lo: lo}
 }
+
+// Int64 is a and true when a fits an int64. O(1), no allocation.
+func (a Int128) Int64() (int64, bool) {
+	value := int64(a.lo)
+	return value, a.hi == value>>63
+}

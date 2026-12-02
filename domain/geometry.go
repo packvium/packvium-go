@@ -98,8 +98,15 @@ func (d Dimensions) Volume() *big.Int {
 }
 
 // BaseArea is the exact footprint in square ticks; an overflow panics rather than wraps.
+//
+// Deprecated: a footprint past a few kilometres leaves int64; use ExactBaseArea.
 func (d Dimensions) BaseArea() int64 {
 	return ints.MulExact(d.length.Ticks(), d.width.Ticks())
+}
+
+// ExactBaseArea is the footprint in square ticks, exact at every admitted size. O(1).
+func (d Dimensions) ExactBaseArea() Area {
+	return AreaOf(d.length.Ticks(), d.width.Ticks())
 }
 
 // MaxEdge is the longest side in ticks.
@@ -254,11 +261,25 @@ func (b Box) ContainsPoint(point Point) bool {
 		b.origin.z <= point.z && point.z < b.Z2()
 }
 
-// OverlapAreaXY is the exact footprint overlap in square ticks.
+// OverlapAreaXY is the exact footprint overlap in square ticks; an overflow panics.
+//
+// Deprecated: an overlap past a few kilometres leaves int64; use ExactOverlapAreaXY.
 func (b Box) OverlapAreaXY(other Box) int64 {
+	dx, dy := b.overlapXY(other)
+	return ints.MulExact(dx, dy)
+}
+
+// ExactOverlapAreaXY is the footprint overlap in square ticks, exact at every admitted size.
+// O(1).
+func (b Box) ExactOverlapAreaXY(other Box) Area {
+	dx, dy := b.overlapXY(other)
+	return AreaOf(dx, dy)
+}
+
+func (b Box) overlapXY(other Box) (int64, int64) {
 	dx := ints.Max(0, ints.Min(b.X2(), other.X2())-ints.Max(b.origin.x, other.origin.x))
 	dy := ints.Max(0, ints.Min(b.Y2(), other.Y2())-ints.Max(b.origin.y, other.origin.y))
-	return ints.MulExact(dx, dy)
+	return dx, dy
 }
 
 // DimensionalWeight is a carrier's volumetric weight of a box: (L x W x H in lengthUnit) /

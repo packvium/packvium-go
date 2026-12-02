@@ -92,10 +92,23 @@ func (predicate PolicyPredicate) matches(context *Object) (bool, error) {
 	case OperatorNotEquals:
 		return !pythonEqual(actual, predicate.Value), nil
 	case OperatorIn:
-		return pythonContains(predicate.Value, actual)
+		return policyContains(predicate.Value, actual)
 	}
-	contained, err := pythonContains(predicate.Value, actual)
+	contained, err := policyContains(predicate.Value, actual)
 	return !contained, err
+}
+
+// policyContains is membership as a policy reads it: a text or an object holds only text,
+// so any other needle is simply not a member there rather than a TypeError or a key lookup.
+// A list keeps Python's equality membership. O(n) in the haystack.
+func policyContains(haystack, needle interface{}) (bool, error) {
+	if _, text := needle.(string); !text {
+		switch haystack.(type) {
+		case string, *Object:
+			return false, nil
+		}
+	}
+	return pythonContains(haystack, needle)
 }
 
 // PolicyRule is one immutable, numbered version of one rule id. All of its predicates

@@ -1,6 +1,9 @@
 package units
 
-import "errors"
+import (
+	"errors"
+	"math/big"
+)
 
 // Length is an exact fixed-point length. One tick is 1/16000 mm.
 type Length struct{ ticks int64 }
@@ -43,6 +46,17 @@ func LengthOf(quantity Quantity, unit string, rounding Rounding) (Length, error)
 func ParseLength(quantity Quantity, defaultUnit string, rounding Rounding) (Length, error) {
 	ticks, err := lengthScale.parse(quantity, defaultUnit, rounding)
 	return Length{ticks}, err
+}
+
+// LengthTicksOf is LengthOf with the tick count unbounded, for a rule that holds a measure to its
+// ceiling before a Length stores it.
+func LengthTicksOf(quantity Quantity, unit string, rounding Rounding) (*big.Int, error) {
+	return lengthScale.exactTicks(quantity, unit, rounding)
+}
+
+// ParseLengthTicks is ParseLength with the tick count unbounded.
+func ParseLengthTicks(quantity Quantity, defaultUnit string, rounding Rounding) (*big.Int, error) {
+	return lengthScale.parseExact(quantity, defaultUnit, rounding)
 }
 
 // LengthUnitTicks returns how many ticks one named length unit holds.

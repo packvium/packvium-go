@@ -103,3 +103,29 @@ func TestTheStatementRunsThroughTheFirstMissedPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyBoundLimitsCannotChangeSolverResults(t *testing.T) {
+	items := []*domain.Item{testItem(t, "A", false)}
+	_, tall := testContainers(t)
+	containers := []*domain.Container{tall}
+	instances := requestInstances(t, items, containers)
+	want := ObjectiveBoundFor(instances, containers, "default")
+	if want == nil {
+		t.Fatal("the request must have a bound")
+	}
+
+	sum, value := MaxBoundSum.String(), MaxBoundValue.Int64()
+	defer func() {
+		MaxBoundSum.SetString(sum, 10)
+		MaxBoundValue.SetInt64(value)
+	}()
+	MaxBoundSum.SetInt64(0)
+	MaxBoundValue.SetInt64(0)
+
+	if got := ObjectiveBoundFor(instances, containers, "default"); !reflect.DeepEqual(got, want) {
+		t.Errorf("bound = %v, want %v", got, want)
+	}
+	if got := StatementOf([]int64{2}, []int64{1}); got == nil || got.Gap == nil || got.Gap.AbsoluteGap != 1 {
+		t.Errorf("statement = %+v, want an absolute gap of 1", got)
+	}
+}

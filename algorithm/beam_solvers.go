@@ -50,7 +50,7 @@ func (s *LayerSolver) PackOne(container *domain.Container, sequence int64, items
 	cfg *config.PackingConfig, stats *SearchStats, deadline *Deadline) SingleContainerSolution {
 	ordered := sortInstances(items, func(item domain.ItemInstance) SortKey {
 		dimensions := item.Item().Dimensions()
-		return leadKey(item, cfg, Int(-dimensions.BaseArea()), Big(negated(dimensions.Volume())),
+		return leadKey(item, cfg, NegatedArea(dimensions.ExactBaseArea()), Big(negated(dimensions.Volume())),
 			Int(-item.Item().Weight().Ticks()), Str(item.ID()))
 	})
 	return BeamPack(container, sequence, ordered, cfg, defaultConstraints(cfg.MinimumSupportRatio(), s.constraints),

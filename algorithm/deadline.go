@@ -5,6 +5,7 @@ import (
 
 	"github.com/packvium/packvium-go/config"
 	"github.com/packvium/packvium-go/internal/ints"
+	"github.com/packvium/packvium-go/internal/wide"
 )
 
 // MinimumSliceNS is the least a multi-start is ever given, or a long start list would hand
@@ -96,12 +97,19 @@ func (d *Deadline) Expired() bool { return d.EffortStops() || d.RemainingNS() <=
 
 // Slice is this budget shared among parts starts, never below MinimumSliceNS unless less
 // than that remains.
-func (d *Deadline) Slice(parts int64) *Deadline {
+func (d *Deadline) Slice(parts int64) *Deadline { return d.Share(1, parts) }
+
+// Share is weight/total of what is left, never below MinimumSliceNS unless less than that
+// remains; all of it when this is the last share. O(1).
+func (d *Deadline) Share(weight, total int64) *Deadline {
 	remaining := d.RemainingNS()
-	if parts <= 1 {
+	// Past the limit the share is expired whatever its size.
+	if total <= weight || remaining <= 0 {
 		return newDeadline(remaining, d.clock, d.effort, d.stats)
 	}
-	return newDeadline(ints.Max(remaining/parts, ints.Min(remaining, MinimumSliceNS)), d.clock, d.effort, d.stats)
+	// remaining x weight can pass 64 bits for a vast time limit; the quotient cannot.
+	share, _ := wide.Mul(remaining, weight).QuoSmall(uint64(total)).Int64()
+	return newDeadline(ints.Max(share, ints.Min(remaining, MinimumSliceNS)), d.clock, d.effort, d.stats)
 }
 
 // WithEffort binds an effort budget to one start's own stats, keeping the same time bound.

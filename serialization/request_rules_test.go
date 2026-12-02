@@ -182,8 +182,6 @@ func TestRefusalsTheRuleTableLeavesToTheModelBuilders(t *testing.T) {
 		edit    func(map[string]interface{})
 		message string
 	}{
-		{"null obstacle origin axis", withObstacle(map[string]interface{}{"x": nil}, "p"),
-			"invalid_request: invalid decimal or fraction: None"},
 		{"list tag", setItem("tags", []interface{}{[]interface{}{}}), "invalid_request: unhashable type: 'list'"},
 		{"object tag", setItem("tags", []interface{}{map[string]interface{}{}}), "invalid_request: unhashable type: 'dict'"},
 		{"list incompatible tag", setItem("incompatible_tags", []interface{}{[]interface{}{int64(1)}}),

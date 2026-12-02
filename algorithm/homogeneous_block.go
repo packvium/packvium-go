@@ -547,25 +547,50 @@ func (r *blockRound) keep(leading []*block, leaders int, space Space, itemID str
 	return leading
 }
 
+// blockSupporters are the envelopes whose top is the block's floor and whose footprint
+// overlaps the block's, found once per commit, so each bottom member sums only them:
+// O(m + b·s) for m placements, b bottom members and s supporters, where a scan per member was
+// O(b·m).
+func blockSupporters(placements []domain.Placement, block domain.Box) []domain.Box {
+	var supporters []domain.Box
+	for _, placement := range placements {
+		envelope := placement.EnvelopeBox()
+		if envelope.Z2() == block.Origin().Z() && envelope.ExactOverlapAreaXY(block).Sign() > 0 {
+			supporters = append(supporters, envelope)
+		}
+	}
+	return supporters
+}
+
 func commitBlock(state *ContainerState, chosen *block, instances []domain.ItemInstance, cfg *config.PackingConfig,
 	stats *SearchStats) {
 	clearance := cfg.Clearance().Ticks()
 	origin := chosen.space.Origin
 	perLayer := chosen.nx * chosen.ny
+	dx, dy, dz := chosen.envelope.Length().Ticks(), chosen.envelope.Width().Ticks(), chosen.envelope.Height().Ticks()
+	baseArea := chosen.envelope.ExactBaseArea()
+	var supporters []domain.Box
+	if origin.Z() > 0 && len(instances) > 0 {
+		supporters = blockSupporters(state.Placements, domain.NewBox(origin,
+			domain.MustDimensions(chosen.nx*dx, chosen.ny*dy, dz)))
+	}
 	// Members go x fastest, then y, then z, so a layer is filled before the one above it and a
 	// member above the bottom layer rests on the member beneath it.
 	for index, instance := range instances {
 		member := int64(index)
 		x, y, z := member%chosen.nx, member/chosen.nx%chosen.ny, member/perLayer
-		point := domain.MustPoint(origin.X()+x*chosen.envelope.Length().Ticks(),
-			origin.Y()+y*chosen.envelope.Width().Ticks(), origin.Z()+z*chosen.envelope.Height().Ticks())
+		point := domain.MustPoint(origin.X()+x*dx, origin.Y()+y*dy, origin.Z()+z*dz)
 		position := domain.MustPoint(point.X()+clearance, point.Y()+clearance, point.Z()+clearance)
 		// Above its bottom layer a member rests on an identical footprint; the bottom layer
 		// rests on whatever is there.
 		support := 1.0
-		if z == 0 {
-			// O(m) over the m placements already in the container, once per bottom member.
-			support = SupportRatio(state, instance, Candidate{Point: point, EnvelopeDimensions: chosen.envelope})
+		if z == 0 && origin.Z() > 0 {
+			footprint := domain.NewBox(point, chosen.envelope)
+			var area domain.Area
+			for _, supporter := range supporters {
+				area = area.Add(supporter.ExactOverlapAreaXY(footprint))
+			}
+			support = area.Ratio(baseArea)
 		}
 		state.AddDirect(domain.NewPlacement(instance, position, chosen.rotation, chosen.physical, point,
 			chosen.envelope, support))

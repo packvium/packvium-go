@@ -33,9 +33,10 @@ The realistic risks are therefore about untrusted **input**:
   by the search, but a single enormous request can still allocate a lot before the first
   check.
 - **Integer magnitude.** Dimensions and weights become exact 64-bit integer ticks (16 000 per
-  millimetre). A value too large for 64 bits is refused rather than allowed to overflow, but
-  large values within range still cost time and memory. Validate dimensions against a sane
-  maximum before passing them in.
+  millimetre). A length past 2^53 - 1 ticks, a box enclosing more than 10^30 cubic ticks, and
+  a weight or total request weight past 2^63 - 1 ticks are refused before any packing starts,
+  but large values within range still cost time and memory. Validate dimensions against a
+  sane maximum before passing them in.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints return
   errors rather than producing a wrong packing. Do not ignore those errors.
 - **Untrusted results.** `validation.ValidateResult` reads any result document, including one

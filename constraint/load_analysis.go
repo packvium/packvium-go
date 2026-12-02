@@ -59,11 +59,11 @@ func (a *LoadAnalysis) computeTopLoads() []int64 {
 	order := a.graph.descendingOrder()
 	for _, upper := range order {
 		supports := a.graph.Supporters(upper)
-		totalArea := int64(0)
+		var totalArea domain.Area
 		for _, edge := range supports {
-			totalArea = ints.AddExact(totalArea, edge.Area)
+			totalArea = totalArea.Add(edge.ExactArea)
 		}
-		if totalArea == 0 {
+		if totalArea.Sign() == 0 {
 			continue
 		}
 		downward := ints.AddExact(a.units[upper].WeightTicks, loads[upper])
@@ -71,13 +71,25 @@ func (a *LoadAnalysis) computeTopLoads() []int64 {
 		for position, edge := range supports {
 			share := downward - assigned
 			if position != len(supports)-1 {
-				share = mulDiv(downward, edge.Area, totalArea)
+				share = shareOf(downward, edge.ExactArea, totalArea)
 			}
 			assigned = ints.AddExact(assigned, share)
 			loads[edge.Index] = ints.AddExact(loads[edge.Index], share)
 		}
 	}
 	return loads
+}
+
+// shareOf is the exact floor(downward * area / total) of a load split by contact area: the
+// int64 path while both areas fit one, exact big arithmetic past it. O(1).
+func shareOf(downward int64, area, total domain.Area) int64 {
+	if small, fits := area.Int64(); fits {
+		if whole, fits := total.Int64(); fits {
+			return mulDiv(downward, small, whole)
+		}
+	}
+	product := new(big.Int).Mul(big.NewInt(downward), area.Big())
+	return product.Quo(product, total.Big()).Int64()
 }
 
 // mulDiv is the exact floor(a * b / d) for non-negative a and b and a positive d. Contact
@@ -122,8 +134,11 @@ func (a *LoadAnalysis) Crushed() *Violation {
 		if unit.MaxCompressionPressureKPA == nil {
 			continue
 		}
-		box := unit.Box
-		area := new(big.Int).Mul(big.NewInt(box.X2()-box.Origin().X()), big.NewInt(box.Y2()-box.Origin().Y()))
+		area := unit.FootprintTicks2
+		if area == nil {
+			box := unit.Box
+			area = new(big.Int).Mul(big.NewInt(box.X2()-box.Origin().X()), big.NewInt(box.Y2()-box.Origin().Y()))
+		}
 		pressure, err := compression.AppliedPressure(units.MustWeight(loads[index]), area)
 		if err != nil {
 			// A box has positive sides by construction, so its footprint is positive.
@@ -214,7 +229,11 @@ func (a *LoadAnalysis) StackDensityExceeded(maxDensityTicks *int64) *Violation {
 	bearing, allowed := new(big.Int), new(big.Int)
 	for index, unit := range a.units {
 		bearing.SetInt64(ints.AddExact(unit.WeightTicks, loads[index])).Mul(bearing, squareMetre)
-		allowed.SetInt64(unit.Box.Dimensions().BaseArea()).Mul(allowed, limit)
+		if base, fits := unit.Box.Dimensions().ExactBaseArea().Int64(); fits {
+			allowed.SetInt64(base).Mul(allowed, limit)
+		} else {
+			allowed.Mul(unit.Box.Dimensions().ExactBaseArea().Big(), limit)
+		}
 		if bearing.Cmp(allowed) > 0 {
 			return &Violation{"stack_density_exceeded", unit.Label}
 		}

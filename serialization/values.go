@@ -302,50 +302,69 @@ func objectQuantity(value interface{}, kind string) (units.Quantity, error) {
 	return quantity(value, kind)
 }
 
+// tickReader reads one kind of measure from the wire, in every spelling a request may use.
+type tickReader struct {
+	kind  string
+	of    func(units.Quantity, string, units.Rounding) (*big.Int, error)
+	parse func(units.Quantity, string, units.Rounding) (*big.Int, error)
+}
+
+var (
+	lengthTicks = tickReader{"length", units.LengthTicksOf, units.ParseLengthTicks}
+	weightTicks = tickReader{"weight", units.WeightTicksOf, units.ParseWeightTicks}
+)
+
+// read is the reference's parse over a wire value, the {value, unit} object form included,
+// with the tick count unbounded so a rule can hold it to its ceiling.
+func (r tickReader) read(value interface{}, defaultUnit string) (*big.Int, error) {
+	if typed, ok := value.(map[string]interface{}); ok {
+		raw, present := typed["value"]
+		if !present {
+			return nil, errors.New("'value'")
+		}
+		magnitude, err := objectQuantity(raw, r.kind)
+		if err != nil {
+			return nil, err
+		}
+		unit := defaultUnit
+		if given, ok := typed["unit"]; ok {
+			unit = toText(given)
+		}
+		return r.of(magnitude, unit, units.Nearest)
+	}
+	magnitude, err := quantity(value, r.kind)
+	if err != nil {
+		return nil, err
+	}
+	return r.parse(magnitude, defaultUnit, units.Nearest)
+}
+
+// native is read as the int64 tick count a Length or a Weight holds.
+func (r tickReader) native(value interface{}, defaultUnit string) (int64, error) {
+	ticks, err := r.read(value, defaultUnit)
+	if err != nil {
+		return 0, err
+	}
+	if !ticks.IsInt64() {
+		return 0, fmt.Errorf("%s exceeds the 64-bit tick range", r.kind)
+	}
+	return ticks.Int64(), nil
+}
+
 // parseLength is the reference's Length.parse over a wire value, including the
 // {value, unit} object form.
 func parseLength(value interface{}, defaultUnit string) (units.Length, error) {
-	if typed, ok := value.(map[string]interface{}); ok {
-		raw, present := typed["value"]
-		if !present {
-			return units.Length{}, errors.New("'value'")
-		}
-		magnitude, err := objectQuantity(raw, "length")
-		if err != nil {
-			return units.Length{}, err
-		}
-		unit := defaultUnit
-		if given, ok := typed["unit"]; ok {
-			unit = toText(given)
-		}
-		return units.LengthOf(magnitude, unit, units.Nearest)
-	}
-	magnitude, err := quantity(value, "length")
+	ticks, err := lengthTicks.native(value, defaultUnit)
 	if err != nil {
 		return units.Length{}, err
 	}
-	return units.ParseLength(magnitude, defaultUnit, units.Nearest)
+	return units.MustLength(ticks), nil
 }
 
 func parseWeight(value interface{}, defaultUnit string) (units.Weight, error) {
-	if typed, ok := value.(map[string]interface{}); ok {
-		raw, present := typed["value"]
-		if !present {
-			return units.Weight{}, errors.New("'value'")
-		}
-		magnitude, err := objectQuantity(raw, "weight")
-		if err != nil {
-			return units.Weight{}, err
-		}
-		unit := defaultUnit
-		if given, ok := typed["unit"]; ok {
-			unit = toText(given)
-		}
-		return units.WeightOf(magnitude, unit, units.Nearest)
-	}
-	magnitude, err := quantity(value, "weight")
+	ticks, err := weightTicks.native(value, defaultUnit)
 	if err != nil {
 		return units.Weight{}, err
 	}
-	return units.ParseWeight(magnitude, defaultUnit, units.Nearest)
+	return units.MustWeight(ticks), nil
 }

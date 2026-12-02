@@ -139,6 +139,10 @@ func checkSupportAndLoad(entries []*placementEntry, supporters [][]supportEdge, 
 			if area.Cmp(needed) < 0 {
 				*issues = append(*issues, ResultIssue{"insufficient_support", itemID + ": " +
 					fixed6(ratFloat(fraction(area, entry.envelope.baseArea))) + " < " + fixed6(ratFloat(required))})
+			} else if mul(area, bi(2)).Cmp(entry.envelope.baseArea) <= 0 &&
+				!centroidSupported(entry.envelope, surfacesOf(supporting, entries)) {
+				*issues = append(*issues, ResultIssue{"centre_of_gravity_unsupported",
+					itemID + ": centroid outside its support hull"})
 			}
 		}
 		for _, edge := range supporting {
@@ -152,10 +156,6 @@ func checkSupportAndLoad(entries []*placementEntry, supporters [][]supportEdge, 
 				*issues = append(*issues, ResultIssue{"non_stackable", itemID + " rests on " + lowerID})
 			case len(lowerSpec.acceptsStackingGroups) > 0 && !lowerSpec.acceptsStackingGroups.holds(spec.stackingGroup):
 				*issues = append(*issues, ResultIssue{"stacking_group_incompatible", itemID + " rests on " + lowerID})
-			}
-			if lowerSpec.maxTopLoad != nil && spec.weight.Cmp(lowerSpec.maxTopLoad) > 0 {
-				*issues = append(*issues, ResultIssue{"top_load_exceeded", itemID + " (" + spec.weight.String() +
-					" ticks) on " + lowerID + " (limit " + lowerSpec.maxTopLoad.String() + ")"})
 			}
 		}
 	}
@@ -179,6 +179,29 @@ func checkSupportAndLoad(entries []*placementEntry, supporters [][]supportEdge, 
 			*issues = append(*issues, ResultIssue{"max_stacked_items_exceeded", pyStr(entry.id) + ": " +
 				count.String() + " above > limit " + entry.spec.maxStackedItems.String()})
 		}
+	}
+}
+
+// surfacesOf is the envelope of each supporter, in the order the edges list them.
+func surfacesOf(supporting []supportEdge, entries []*placementEntry) []cuboid {
+	surfaces := make([]cuboid, len(supporting))
+	for index, edge := range supporting {
+		surfaces[index] = entries[edge.lower].envelope
+	}
+	return surfaces
+}
+
+// checkStackTopLoad holds max_top_load against the whole stack an item bears, the only
+// top-load rule: an item on several bearers shares its weight among them by contact area, so
+// its whole weight against each bearer's limit would refuse answers every engine returns.
+// O(n) over the loads propagateLoad built.
+func checkStackTopLoad(entries []*placementEntry, loads []*big.Int, issues *[]ResultIssue) {
+	for index, entry := range entries {
+		if entry.spec == nil || entry.spec.maxTopLoad == nil || loads[index].Cmp(entry.spec.maxTopLoad) <= 0 {
+			continue
+		}
+		*issues = append(*issues, ResultIssue{"top_load_exceeded", pyStr(entry.id) + " bears " +
+			loads[index].String() + " ticks (limit " + entry.spec.maxTopLoad.String() + ")"})
 	}
 }
 
@@ -275,30 +298,40 @@ func checkCrush(label *packedLabel, entries []*placementEntry, loads []*big.Int,
 			continue
 		}
 		limit := entry.spec.maxCompressionKPA
-		if carried := pressure(loads[index], entry.envelope.baseArea); carried.Cmp(ratOf(limit)) > 0 {
+		length, width, _ := physicalSides(entry.placement)
+		if carried := pressure(loads[index], mul(length, width)); carried.Cmp(ratOf(limit)) > 0 {
 			*issues = append(*issues, ResultIssue{"crush_violation", pyStr(entry.id) + " in " + label.String() + ": " +
 				fixed6(ratFloat(carried)) + " kPa exceeds " + limit.String() + " kPa"})
 		}
 	}
 }
 
-// compressedHeight is the occupied height under load, rounded up, never below one tick. A
-// crushed item keeps its height: checkCrush already reports it.
-func compressedHeight(envelope cuboid, spec *itemSpec, load *big.Int) *big.Int {
+// physicalSides are the placed item's own sides, without the clearance its envelope adds.
+func physicalSides(placement interface{}) (length, width, height *big.Int) {
+	dimensions := member(placement, "dimensions")
+	side := func(name string) *big.Int {
+		return integer(member(member(dimensions, name), "ticks"), "a placement dimension")
+	}
+	return side("length"), side("width"), side("height")
+}
+
+// compressedHeight is the occupied height under load on a footprint, rounded up, never below
+// one tick. A crushed item keeps its height: checkCrush already reports it.
+func compressedHeight(height, footprint *big.Int, spec *itemSpec, load *big.Int) *big.Int {
 	limit := spec.maxCompressionKPA
 	if limit == nil {
-		return envelope.height
+		return height
 	}
 	if spec.compressionRatioPPM == nil {
 		panic(shapeRefusal(spec.id + ": max_compression_pressure_kpa without compression_ratio"))
 	}
-	carried := pressure(load, envelope.baseArea)
+	carried := pressure(load, footprint)
 	if carried.Cmp(ratOf(limit)) > 0 || limit.Sign() == 0 {
-		return envelope.height
+		return height
 	}
 	divisor := mul(mul(limit, bi(1_000_000)), carried.Denom())
 	retained := sub(divisor, mul(spec.compressionRatioPPM, carried.Num()))
-	return maxInt(bi(1), ceilDiv(mul(envelope.height, retained), divisor))
+	return maxInt(bi(1), ceilDiv(mul(height, retained), divisor))
 }
 
 // checkStackDensity: weight per square metre of an item's own base, at every level.
@@ -448,18 +481,18 @@ func validNesting(left, right *placementEntry) bool {
 // its box.
 func occupiedVolume(envelope cuboid, placement interface{}, spec *itemSpec, load *big.Int) *big.Int {
 	if spec != nil && spec.maxCompressionKPA != nil {
-		return mul(envelope.baseArea, compressedHeight(envelope, spec, load))
+		// The load presses on the item itself, not on the clearance around it.
+		length, width, height := physicalSides(placement)
+		footprint := mul(length, width)
+		return mul(footprint, compressedHeight(height, footprint, spec, load))
 	}
 	if spec != nil && spec.isConvexHull() && spec.hullVertices != nil {
 		return hullVolume(rotateHull(spec.hullVertices, axesOf(text(member(placement, "orientation"), "orientation"))))
 	}
 	solid, exact := placedSolid(envelope, placement, spec)
 	if !exact {
-		dimensions := member(placement, "dimensions")
-		side := func(name string) *big.Int {
-			return integer(member(member(dimensions, name), "ticks"), "a placement dimension")
-		}
-		return mul(mul(side("length"), side("width")), side("height"))
+		length, width, height := physicalSides(placement)
+		return mul(mul(length, width), height)
 	}
 	return hullVolume(solid)
 }

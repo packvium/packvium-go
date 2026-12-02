@@ -7,6 +7,8 @@ import (
 	"math"
 	"math/big"
 	"sort"
+
+	"github.com/packvium/packvium-go/domain"
 )
 
 type keyKind uint8
@@ -39,6 +41,23 @@ type SortKey []KeyPart
 
 // Int is an exact integer key element.
 func Int(value int64) KeyPart { return KeyPart{kind: kindInt, whole: value} }
+
+// Area is an exact area key element, an int64 part while it fits one, so the common case
+// allocates nothing.
+func Area(value domain.Area) KeyPart {
+	if whole, fits := value.Int64(); fits {
+		return Int(whole)
+	}
+	return Big(value.Big())
+}
+
+// NegatedArea is the key element of -value, for a descending area order.
+func NegatedArea(value domain.Area) KeyPart {
+	if whole, fits := value.Int64(); fits && whole != math.MinInt64 {
+		return Int(-whole)
+	}
+	return Big(new(big.Int).Neg(value.Big()))
+}
 
 // Float is a double key element; an infinity sorts past every finite value.
 func Float(value float64) KeyPart { return KeyPart{kind: kindFloat, double: value} }

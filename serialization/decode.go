@@ -498,9 +498,9 @@ func decodeBox(raw object, unit string) (domain.Box, error) {
 	}
 	var coordinates [3]int64
 	for axis, key := range []string{"x", "y", "z"} {
-		// An axis given as null is read as a value, which the reference refuses, not as 0.
+		// An absent or null axis is the origin's zero.
 		value := interface{}(int64(0))
-		if given, ok := origin[key]; ok {
+		if given, ok := origin.get(key); ok {
 			value = given
 		}
 		length, err := parseLength(value, unit)

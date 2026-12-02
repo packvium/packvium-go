@@ -70,10 +70,10 @@ func (s *SupportConstraint) Evaluate(context Context) Result {
 	if required <= 0 {
 		return Allow()
 	}
-	area := support.SupportingArea()
-	baseArea := context.EnvelopeDimensions().BaseArea()
-	if area < RequiredArea(baseArea, ScaledRatio(required)) {
-		return Reject("insufficient_support", fmt.Sprintf("%d/%d < %s", area, baseArea, strconv.FormatFloat(required, 'f', 6, 64)))
+	area := support.ExactSupportingArea()
+	baseArea := context.EnvelopeDimensions().ExactBaseArea()
+	if area.Cmp(baseArea.Scaled(ScaledRatio(required), SupportScale)) < 0 {
+		return Reject("insufficient_support", fmt.Sprintf("%s/%s < %s", area, baseArea, strconv.FormatFloat(required, 'f', 6, 64)))
 	}
 	// Area alone is not stability: a candidate can clear the ratio while overhanging its own
 	// centre of gravity. Checked only once a minimum ratio is enforced, so a caller who never
@@ -83,13 +83,13 @@ func (s *SupportConstraint) Evaluate(context Context) Result {
 	// footprint is centrally symmetric, so every line through its centre bisects it; a
 	// centroid outside the contact hull would put the whole contact region in one open
 	// half-plane through that centre, and so under half the base.
-	if ints.MulExact(area, 2) > baseArea {
+	if area.Twice().Cmp(baseArea) > 0 {
 		return Allow()
 	}
 	hull := ConvexHull(ContactHullPoints(box, supporters))
 	if !PointInHull(DoubledCentroid(box), hull) {
 		return Reject("centre_of_gravity_unsupported",
-			fmt.Sprintf("%d/%d met but centroid outside the %d-point support hull", area, baseArea, len(hull)))
+			fmt.Sprintf("%s/%s met but centroid outside the %d-point support hull", area, baseArea, len(hull)))
 	}
 	return Allow()
 }

@@ -15,12 +15,16 @@ import (
 // cube is 4.1e21 cubic ticks. O(n log n + c log c) time and O(n + c) space for n instances and
 // c container types.
 
-// MaxBoundSum is the declared ceiling every bound-path sum must stay below. Declared rather
-// than inherited, so every engine refuses the same requests whatever its native integer.
-var MaxBoundSum, _ = new(big.Int).SetString("1000000000000000000000000000000", 10)
+var maxBoundSum, _ = new(big.Int).SetString("1000000000000000000000000000000", 10)
+var maxBoundValue = big.NewInt(9007199254740991)
 
-// MaxBoundValue is the largest result integer every binding can carry unchanged.
-var MaxBoundValue = big.NewInt(9007199254740991)
+// MaxBoundSum is a copy of the portable ceiling for bound-path sums. Changes to
+// this copy have no effect on packing or bound computation.
+var MaxBoundSum = new(big.Int).Set(maxBoundSum)
+
+// MaxBoundValue is a copy of the largest portable result integer. Changes to
+// this copy have no effect on packing or bound computation.
+var MaxBoundValue = new(big.Int).Set(maxBoundValue)
 
 var (
 	boundOne     = big.NewInt(1)
@@ -47,16 +51,16 @@ type NormalisedContainer struct {
 }
 
 func guardSum(total *big.Int, quantity string) *big.Int {
-	if total.Cmp(MaxBoundSum) > 0 {
-		refuse(&BoundOverflowError{quantity + " sums past the " + MaxBoundSum.String() +
+	if total.Cmp(maxBoundSum) > 0 {
+		refuse(&BoundOverflowError{quantity + " sums past the " + maxBoundSum.String() +
 			" ceiling the bound path declares; refusing rather than returning a number no engine can agree on"})
 	}
 	return total
 }
 
 func guardOutput(value *big.Int, quantity string) int64 {
-	if value.Cmp(MaxBoundValue) > 0 {
-		refuse(&BoundOverflowError{quantity + " bound is " + value.String() + ", above the " + MaxBoundValue.String() +
+	if value.Cmp(maxBoundValue) > 0 {
+		refuse(&BoundOverflowError{quantity + " bound is " + value.String() + ", above the " + maxBoundValue.String() +
 			" exact portable result ceiling"})
 	}
 	return value.Int64()
@@ -148,7 +152,7 @@ func StatementOf(score, bound []int64) *BoundStatement {
 		}
 		if achieved > least {
 			absolute := achieved - least
-			if absolute > MaxBoundValue.Int64() {
+			if absolute > maxBoundValue.Int64() {
 				return nil
 			}
 			return &BoundStatement{append([]int64(nil), bound[:index+1]...), &BoundGap{index, absolute, least}}
@@ -169,6 +173,7 @@ func ComputeObjectiveBounds(instances []domain.ItemInstance, containers []*domai
 			OccupiesLessThanItsBox(item)}
 	}
 	normalisedContainers := make([]NormalisedContainer, len(containers))
+	floors := make([]*big.Int, len(containers))
 	for index, container := range containers {
 		inner := container.InnerDimensions()
 		var payload *int64
@@ -176,16 +181,28 @@ func ComputeObjectiveBounds(instances []domain.ItemInstance, containers []*domai
 			ticks := limit.Ticks()
 			payload = &ticks
 		}
+		floor := inner.ExactBaseArea()
 		normalisedContainers[index] = NormalisedContainer{constraint.UsableVolume(container), inner.Volume(),
-			inner.BaseArea(), inner.Height().Ticks(), payload, container.MaxItems(), container.Quantity(),
+			floor.Saturated(), inner.Height().Ticks(), payload, container.MaxItems(), container.Quantity(),
 			container.CostMinor()}
+		floors[index] = floor.Big()
 	}
-	return BoundsFromNormalised(normalisedInstances, normalisedContainers)
+	return boundsFrom(normalisedInstances, normalisedContainers, floors)
 }
 
 // BoundsFromNormalised is the same bounds from the numbers the formulas consume, the shape the
 // shared corpus records.
 func BoundsFromNormalised(instances []NormalisedInstance, containers []NormalisedContainer) []int64 {
+	floors := make([]*big.Int, len(containers))
+	for index, container := range containers {
+		floors[index] = big.NewInt(container.BaseArea)
+	}
+	return boundsFrom(instances, containers, floors)
+}
+
+// boundsFrom is BoundsFromNormalised with each container's floor area given exactly, beside
+// the int64 BaseArea a kilometre-scale floor would pass.
+func boundsFrom(instances []NormalisedInstance, containers []NormalisedContainer, floors []*big.Int) []int64 {
 	volumes := make([]*big.Int, len(instances))
 	weights := make([]int64, len(instances))
 	shrinks := false
@@ -213,7 +230,7 @@ func BoundsFromNormalised(instances []NormalisedInstance, containers []Normalise
 	opened := containerBound(volumes, weights, shrinks, placed, containers)
 	cost := costBound(containers, opened)
 	unused := unusedVolumeBound(volumes, shrinks, placed, containers, opened)
-	height := stackHeightBound(volumes, shrinks, placed, containers, opened)
+	height := stackHeightBound(volumes, shrinks, placed, containers, floors, opened)
 	return []int64{
 		guardOutput(big.NewInt(unpacked), "unpacked count"),
 		guardOutput(big.NewInt(opened), "container count"),
@@ -352,21 +369,25 @@ func unusedVolumeBound(volumes []*big.Int, shrinks bool, placed int64, container
 // stackHeightBound is L4: the volume that must be placed stands at least as tall as itself
 // spread across the widest floor available, in the tallest container available. The L1 - 1
 // correction is the exact worst-case gap between a sum of floors and the floor of a sum.
-func stackHeightBound(volumes []*big.Int, shrinks bool, placed int64, containers []NormalisedContainer, opened int64) *big.Int {
+func stackHeightBound(volumes []*big.Int, shrinks bool, placed int64, containers []NormalisedContainer, floors []*big.Int,
+	opened int64) *big.Int {
 	if shrinks || opened <= 0 || len(containers) == 0 {
 		return new(big.Int)
 	}
-	widest, tallest := int64(math.MinInt64), int64(math.MinInt64)
-	for _, container := range containers {
-		widest, tallest = ints.Max(widest, container.BaseArea), ints.Max(tallest, container.Height)
+	widest, tallest := floors[0], int64(math.MinInt64)
+	for index, container := range containers {
+		if floors[index].Cmp(widest) > 0 {
+			widest = floors[index]
+		}
+		tallest = ints.Max(tallest, container.Height)
 	}
-	if widest <= 0 || tallest <= 0 {
+	if widest.Sign() <= 0 || tallest <= 0 {
 		return new(big.Int)
 	}
 	required := new(big.Int)
 	if placed > 0 {
 		if total := sumBig(volumes[:placed]); total.Sign() > 0 {
-			required = ceilDivBig(total, big.NewInt(widest))
+			required = ceilDivBig(total, widest)
 		}
 	}
 	ratio := new(big.Int).Mul(required, scorePPM)

@@ -8,8 +8,8 @@ It accepts the same requests as every Packvium engine. Python, PHP, Java, .NET a
 The reference engine is the Python package, `packvium`; every release of this module is
 checked against its results byte for byte.
 
-> **Version 1.8.0.** This release corresponds to Packvium 1.8.0 in the other languages, and
-> it was checked against the 1.8.0 conformance corpus: every packing request, every commerce case, the
+> **Version 1.9.0.** This release corresponds to Packvium 1.9.0 in the other languages, and
+> it was checked against the 1.9.0 conformance corpus: every packing request, every commerce case, the
 > execution plan and operational artifact of every expected result, every structured request
 > error, every plan-revision case and every result-validation case. Field names, status codes and the objective vector stay
 > the same for all of 1.x.
@@ -41,7 +41,7 @@ checked against its results byte for byte.
 ## Install
 
 ```bash
-go get github.com/packvium/packvium-go@v1.8.0
+go get github.com/packvium/packvium-go@v1.9.0
 ```
 
 Go 1.13 or newer. The module is checked on a real Go 1.13 toolchain, so projects that
@@ -179,6 +179,20 @@ lower-case codes, and `ticks` is not one; a measure's own unit (`units.length`, 
 `{"unit": " KG "}`) is matched ignoring case and surrounding space. A `nesting_height` not below the item's own height is
 `invalid_value` at its pointer. With no `output` block, a result is written in the request's
 `units.length`, spelt as its schema code.
+
+Every engine admits a request under the same ceilings. A length past 2^53 - 1 ticks, or a box
+whose sides enclose more than 10^30 cubic ticks, is `above_maximum` at its pointer. A weight,
+and every item's weight times its quantity plus the heaviest container tare, may be at most
+2^63 - 1 ticks; a weight written as a JSON number past 2^53 - 1 must be written as a string
+instead. A side that reads as zero ticks is `invalid_value`, `must be positive` (a cut-to-measure
+step keeps its own rule, and `outer_allowance` may be zero). An obstacle box, and each of its
+`additional_boxes`, must lie inside its container, or it is `invalid_value`,
+`lies outside inner_dimensions`, at that box's pointer; an obstacle `origin` that is not an
+object is `wrong_type`, a null `origin` or coordinate is zero, and a null `additional_boxes`
+is empty. Below the ceilings every area and volume is computed exactly, kilometre-scale
+containers included. `Packer.Pack` holds a request built from domain objects to the same
+ceilings, with the same reason and pointer, wherever the domain types can hold the value at
+all; a constructor refuses the rest as the object is built.
 
 ```go
 _, err = serialization.Pack(map[string]interface{}{
@@ -509,6 +523,16 @@ attains the bound, and a result without `lower_bound` stays valid. A boolean fie
 anything but `true`, `false` or `null`, a `units` that is not an object and an unknown
 `units.length` are `contract` refusals naming the field; `null` reads as the default.
 
+Support and load are checked as every engine applies them. Under a `minimum_support_ratio`
+above 0, an item resting on at most half its base must keep its base centroid inside the
+convex hull of its contact areas, or the result has `centre_of_gravity_unsupported`.
+`max_top_load` is held against the whole stack an item bears, an item on several bearers
+sharing its weight among them by contact area, so a deck on piers that every engine returns
+is valid and `top_load_exceeded` names the overloaded bearer. A compressible item under a
+clearance bears its load on its own footprint and height, not its envelope's, and nested
+items under a clearance overlap by the nesting height less twice the clearance, over their
+own footprint.
+
 ```go
 request := []byte(`{"items": [{"id": "cube", "dimensions": {"length": "100", "width": "100", "height": "100"}}],
   "containers": [{"id": "box", "inner_dimensions": {"length": "200", "width": "200", "height": "200"}}]}`)
@@ -709,8 +733,11 @@ The same input always gives the same result.
 Valid requests get identical results. This module differs from the Python package in a few
 places, none of which shows up in the conformance corpus:
 
-- Lengths and weights are 64-bit ticks, as in PHP and Java. A value that would overflow is
-  refused, where Python would keep calculating with larger integers.
+- Lengths and weights are 64-bit ticks, as in PHP and Java. Every engine refuses a request
+  past the admission ceilings, so this shows only where a value is built in code or derived:
+  a `units.Length` or `units.Weight` constructor refuses a value past 2^63 - 1 ticks before
+  the packer could name the ceiling, and a dimensional weight past 2^63 - 1 ticks is refused
+  where Python bills it.
 - There is no parallel portfolio: starts always run one after another, and a request cannot ask for parallelism in any engine.
 - JSON `NaN`/`Infinity` literals, which Python's parser accepts, are refused.
 - Errors are returned values where Python raises exceptions, and a Go type makes
@@ -719,8 +746,8 @@ places, none of which shows up in the conformance corpus:
 
 ## Versions and milestones
 
-The module's versions follow the Packvium releases: 1.8.0 here answers every request the way
-Packvium 1.8.0 does in the other languages. Within 1.x, field names, status codes and the
+The module's versions follow the Packvium releases: 1.9.0 here answers every request the way
+Packvium 1.9.0 does in the other languages. Within 1.x, field names, status codes and the
 objective vector do not change. What each release added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Testing

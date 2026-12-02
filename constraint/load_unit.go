@@ -1,6 +1,10 @@
 package constraint
 
-import "github.com/packvium/packvium-go/domain"
+import (
+	"math/big"
+
+	"github.com/packvium/packvium-go/domain"
+)
 
 // LoadUnit is the only facts load propagation needs about a box, real or hypothetical.
 //
@@ -18,6 +22,10 @@ type LoadUnit struct {
 	NestingHeightTicks        *int64
 	CompressionRatioPPM       *int64
 	MaxCompressionPressureKPA *int64
+	// FootprintTicks2 is the item's own footprint, which a load presses on; Box is its
+	// envelope, grown by the clearance, and carries the support graph. Nil reads the box's
+	// footprint, as a unit built by hand did before.
+	FootprintTicks2 *big.Int
 }
 
 // Units is one load unit per placement, in placement order, with room left for one more.
@@ -25,7 +33,7 @@ type LoadUnit struct {
 func Units(placements []domain.Placement) []LoadUnit {
 	units := make([]LoadUnit, len(placements), len(placements)+1)
 	for index, placement := range placements {
-		units[index] = limitedUnit(placement.EnvelopeBox(), placement.Instance())
+		units[index] = limitedUnit(placement.EnvelopeBox(), placement.Dimensions(), placement.Instance())
 	}
 	return units
 }
@@ -47,8 +55,9 @@ func bareUnit(box domain.Box, instance domain.ItemInstance) LoadUnit {
 	return unit
 }
 
-// limitedUnit is bareUnit plus every bearing, stacking and crushing limit the item declares.
-func limitedUnit(box domain.Box, instance domain.ItemInstance) LoadUnit {
+// limitedUnit is bareUnit plus every bearing, stacking and crushing limit the item declares,
+// with the footprint of its own dimensions, which the crush check reads.
+func limitedUnit(box domain.Box, own domain.Dimensions, instance domain.ItemInstance) LoadUnit {
 	unit := bareUnit(box, instance)
 	item := instance.Item()
 	if limit := item.MaxTopLoad(); limit != nil {
@@ -58,5 +67,9 @@ func limitedUnit(box domain.Box, instance domain.ItemInstance) LoadUnit {
 	unit.MaxStackedItems = item.MaxStackedItems()
 	unit.CompressionRatioPPM = item.CompressionRatioPPM()
 	unit.MaxCompressionPressureKPA = item.MaxCompressionPressureKPA()
+	if unit.MaxCompressionPressureKPA != nil {
+		// Only the crush check reads it, so only a crushable unit pays for it.
+		unit.FootprintTicks2 = new(big.Int).Mul(big.NewInt(own.Length().Ticks()), big.NewInt(own.Width().Ticks()))
+	}
 	return unit
 }

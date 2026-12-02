@@ -63,7 +63,7 @@ func (t *TopLoadConstraint) Evaluate(context Context) Result {
 	if !context.StackSensitive() {
 		return Allow()
 	}
-	unit := limitedUnit(context.EnvelopeBox(), context.Item())
+	unit := limitedUnit(context.EnvelopeBox(), context.Dimensions(), context.Item())
 	graph := t.baseFor(context.Placements(), footprint(unit.Box)).WithUnit(unit, t.hint)
 	units := make([]LoadUnit, len(t.baseUnits), len(t.baseUnits)+1)
 	copy(units, t.baseUnits)

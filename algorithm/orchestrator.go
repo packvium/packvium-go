@@ -68,6 +68,8 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 	preloaded []*domain.PackedContainer) PortfolioRun {
 	var results []RawSolution
 	completed := map[string]start{}
+	weights := sliceWeights(starts)
+	weightsLeft := suffixSums(weights)
 	records := make([]result.StartRecord, len(starts))
 	for index, current := range starts {
 		records[index] = result.StartRecord{ID: current.id()}
@@ -84,7 +86,7 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 			current = refined
 		}
 		stats := &SearchStats{}
-		slice := startBudget(deadline, budget, stats, int64(len(starts)-position))
+		slice := startBudget(deadline, budget, stats, weightsLeft[position], weights[position])
 		startConfig := startConfigFor(current.orderName, cfg)
 		outcome := o.acrossContainers(current.solver, current.order, containers, startConfig, stats, slice, preloaded)
 		wallReached, effortReached := limitsReached(outcome.reached, slice.EffortStopped(), slice.RemainingNS())
@@ -108,15 +110,45 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 	return o.finishPortfolio(items, containers, deadline, results, records, preloaded)
 }
 
+// sliceWeights is each start's weight in the time slicing. The late-type neighbourhoods are
+// greedy re-runs of one order, so together they weigh one start: with T of them, each weighs 1
+// and every other start T. Without neighbourhoods every start weighs 1, an even share;
+// otherwise twenty item types would halve every other start's time. O(starts).
+func sliceWeights(starts []start) []int64 {
+	neighbourhoods := int64(0)
+	for _, current := range starts {
+		if strings.HasPrefix(current.orderName, neighbourhoodPrefix) {
+			neighbourhoods++
+		}
+	}
+	weights := make([]int64, len(starts))
+	for index, current := range starts {
+		weights[index] = 1
+		if neighbourhoods > 0 && !strings.HasPrefix(current.orderName, neighbourhoodPrefix) {
+			weights[index] = neighbourhoods
+		}
+	}
+	return weights
+}
+
+// suffixSums is, at each index, the sum of the weights from that index on. O(n).
+func suffixSums(weights []int64) []int64 {
+	sums := make([]int64, len(weights)+1)
+	for index := len(weights) - 1; index >= 0; index-- {
+		sums[index] = sums[index+1] + weights[index]
+	}
+	return sums
+}
+
 // startBudget is the deadline one start runs under. Without an effort budget each start gets
-// an even share of what is left, so a slow start cannot starve the rest. Under one the clock
+// its weighted share of what is left, so a slow start cannot starve the rest. Under one the clock
 // is only the request's fuse: every start gets all that is left, and the clock stops the
 // search only as a whole, so the portfolio-wide deadline and time_limit_reached say it did. A
 // slice would let a start the clock cut lose quietly, making a budgeted answer depend on the
 // machine's speed.
-func startBudget(deadline *Deadline, budget *config.EffortBudget, stats *SearchStats, startsLeft int64) *Deadline {
+func startBudget(deadline *Deadline, budget *config.EffortBudget, stats *SearchStats, weightLeft, weight int64) *Deadline {
 	if budget == nil {
-		return deadline.Slice(startsLeft)
+		return deadline.Share(weight, weightLeft)
 	}
 	return deadline.WithEffort(budget, stats)
 }

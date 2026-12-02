@@ -1,6 +1,9 @@
 package units
 
-import "errors"
+import (
+	"errors"
+	"math/big"
+)
 
 // Weight is an exact weight. One tick is 1/8 microgram.
 type Weight struct{ ticks int64 }
@@ -43,6 +46,17 @@ func WeightOf(quantity Quantity, unit string, rounding Rounding) (Weight, error)
 func ParseWeight(quantity Quantity, defaultUnit string, rounding Rounding) (Weight, error) {
 	ticks, err := weightScale.parse(quantity, defaultUnit, rounding)
 	return Weight{ticks}, err
+}
+
+// WeightTicksOf is WeightOf with the tick count unbounded, for a rule that holds a measure to its
+// ceiling before a Weight stores it.
+func WeightTicksOf(quantity Quantity, unit string, rounding Rounding) (*big.Int, error) {
+	return weightScale.exactTicks(quantity, unit, rounding)
+}
+
+// ParseWeightTicks is ParseWeight with the tick count unbounded.
+func ParseWeightTicks(quantity Quantity, defaultUnit string, rounding Rounding) (*big.Int, error) {
+	return weightScale.parseExact(quantity, defaultUnit, rounding)
 }
 
 // WeightUnitTicks returns how many ticks one named weight unit holds.

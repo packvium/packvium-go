@@ -11,7 +11,15 @@ import (
 // square ticks.
 type ContactEdge struct {
 	Index int
-	Area  int64
+	// Area is ExactArea clamped to int64.
+	//
+	// Deprecated: a contact past a few kilometres leaves int64; read ExactArea.
+	Area      int64
+	ExactArea domain.Area
+}
+
+func contactEdge(index int, area domain.Area) ContactEdge {
+	return ContactEdge{Index: index, Area: area.Saturated(), ExactArea: area}
 }
 
 type levelEntry struct {
@@ -140,7 +148,7 @@ func NewContactGraph(boxes []domain.Box, cellHint int64) *ContactGraph {
 		// The load split hands the rounding remainder to whichever edge is last, so edges
 		// must land in ascending index order, not the spatial hash's cell order.
 		for _, match := range overlapsOn(level, box, index) {
-			supporters[index] = append(supporters[index], ContactEdge{match.Index, match.Area})
+			supporters[index] = append(supporters[index], contactEdge(match.Index, match.ExactArea))
 			children[match.Index] = append(children[match.Index], index)
 		}
 	}
@@ -165,8 +173,8 @@ func overlapsOn(level *levelIndex, box domain.Box, self int) []ContactEdge {
 		if entry.index == self {
 			continue
 		}
-		if area := entry.box.OverlapAreaXY(box); area > 0 {
-			found = append(found, ContactEdge{entry.index, area})
+		if area := entry.box.ExactOverlapAreaXY(box); area.Sign() > 0 {
+			found = append(found, contactEdge(entry.index, area))
 		}
 	}
 	sort.Slice(found, func(a, b int) bool { return found[a].Index < found[b].Index })
@@ -204,7 +212,7 @@ func (g *ContactGraph) WithBox(box domain.Box) *ContactGraph {
 	var ownChildren []int
 	for _, match := range above {
 		ownChildren = append(ownChildren, match.Index)
-		supporters[match.Index] = appendedEdge(supporters[match.Index], ContactEdge{index, match.Area})
+		supporters[match.Index] = appendedEdge(supporters[match.Index], contactEdge(index, match.ExactArea))
 	}
 	supporters = append(supporters, below)
 	children = append(children, ownChildren)

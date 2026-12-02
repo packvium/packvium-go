@@ -8,14 +8,15 @@ import (
 	"strings"
 
 	"github.com/packvium/packvium-go/domain"
+	"github.com/packvium/packvium-go/internal/admission"
 	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/units"
 )
 
 // checkRequest walks the request schema's rules over the raw JSON before any model is built
 // and refuses the request with its first violation, in the order every engine follows:
-// units, output, configuration, each item, item ids, each container, container ids. O(size of
-// the request).
+// units, output, configuration, each item, item ids, each container, container ids, the total
+// weight. O(size of the request).
 func checkRequest(request map[string]interface{}) error {
 	unit, err := checkUnits(request["units"])
 	if err != nil {
@@ -48,7 +49,10 @@ func checkRequest(request map[string]interface{}) error {
 			return err
 		}
 	}
-	return requireUniqueIDs(containers, "containers")
+	if err := requireUniqueIDs(containers, "containers"); err != nil {
+		return err
+	}
+	return checkTotalWeight(items, containers)
 }
 
 func refusal(reason, field, detail string) error {
@@ -175,54 +179,115 @@ func listAt(value interface{}, field string) ([]interface{}, error) {
 	return typed, nil
 }
 
-// measureKind is a length or a weight: its unit table and its parser.
+var maxExactInteger = big.NewInt(canonicaljson.MaxExactMagnitude)
+
+// measureKind is a length or a weight: its unit table, its reader, its ceiling and how it
+// refuses a JSON number past 2^53 - 1.
 type measureKind struct {
-	knownUnit func(string) bool
-	parse     func(value interface{}, unit string) error
+	knownUnit   func(string) bool
+	reader      tickReader
+	ceiling     *big.Int
+	beyondExact func(field string) error
 }
 
 var (
 	lengthMeasure = measureKind{
 		func(unit string) bool { _, err := units.LengthUnitTicks(unit); return err == nil },
-		func(value interface{}, unit string) error { _, err := parseLength(value, unit); return err },
+		lengthTicks, admission.MaxLengthTicks,
+		// Past 2^53 - 1 a JSON number is the same whole number to every engine however its
+		// parser stored it, and its ticks are past the ceiling in every unit.
+		func(field string) error { return admission.AboveCeiling(field, admission.MaxLengthTicks) },
 	}
 	weightMeasure = measureKind{
 		func(unit string) bool { _, err := units.WeightUnitTicks(unit); return err == nil },
-		func(value interface{}, unit string) error { _, err := parseWeight(value, unit); return err },
+		weightTicks, admission.MaxWeightTicks,
+		// Past 2^53 - 1 JavaScript has already rounded a JSON number before it reads it, so a
+		// weight that large is written as a string, which every engine reads exactly.
+		func(field string) error {
+			return refusal("invalid_value", field, "must be written as a string past "+maxExactInteger.String())
+		},
 	}
 )
 
-// measure is an integer, a string or {value, unit}, and never negative.
+// measure is an integer, a string or {value, unit}, never negative and never past its
+// kind's ceiling.
 func measure(kind measureKind, unit string) rule {
 	return func(value interface{}, field string) error {
-		switch typed := value.(type) {
-		case int64, *big.Int, string:
-		case float64:
-			if _, ok := canonicaljson.Integer(typed); !ok {
-				return refusal("wrong_type", field, "must be a measure")
-			}
-		case map[string]interface{}:
-			if _, present := typed["value"]; !present {
-				return refusal("wrong_type", field, "must be a measure")
-			}
-			stated, present := typed["unit"]
-			if !present {
-				stated = unit
-			}
-			if text, ok := stated.(string); !ok || !kind.knownUnit(text) {
-				return refusal("invalid_unit", field, "has an unknown unit "+canonicaljson.Spelling(stated))
-			}
-		default:
-			return refusal("wrong_type", field, "must be a measure")
-		}
-		if err := kind.parse(value, unit); err != nil {
-			if isNegative(err) {
-				return refusal("negative_measure", field, "cannot be negative")
-			}
-			return refusal("wrong_type", field, "must be a measure")
-		}
-		return nil
+		_, err := measureTicks(kind, value, field, unit)
+		return err
 	}
+}
+
+// measureTicks checks one measure and returns its exact ticks: its shape, a JSON number past
+// 2^53 - 1, its spelling, then its ceiling. O(digits).
+func measureTicks(kind measureKind, value interface{}, field, unit string) (*big.Int, error) {
+	if err := measureShape(kind, value, field, unit); err != nil {
+		return nil, err
+	}
+	amount := value
+	if object, ok := value.(map[string]interface{}); ok {
+		amount = object["value"]
+	}
+	if sign := wholeBeyondExact(amount); sign != 0 {
+		if sign < 0 {
+			return nil, refusal("negative_measure", field, "cannot be negative")
+		}
+		return nil, kind.beyondExact(field)
+	}
+	ticks, err := kind.reader.read(value, unit)
+	if err != nil {
+		if isNegative(err) {
+			return nil, refusal("negative_measure", field, "cannot be negative")
+		}
+		return nil, refusal("wrong_type", field, "must be a measure")
+	}
+	if ticks.Cmp(kind.ceiling) > 0 {
+		return nil, admission.AboveCeiling(field, kind.ceiling)
+	}
+	return ticks, nil
+}
+
+func measureShape(kind measureKind, value interface{}, field, unit string) error {
+	switch typed := value.(type) {
+	case int64, *big.Int, string:
+	case float64:
+		if _, ok := canonicaljson.Integer(typed); !ok && wholeBeyondExact(typed) == 0 {
+			return refusal("wrong_type", field, "must be a measure")
+		}
+	case map[string]interface{}:
+		if _, present := typed["value"]; !present {
+			return refusal("wrong_type", field, "must be a measure")
+		}
+		stated, present := typed["unit"]
+		if !present {
+			stated = unit
+		}
+		if text, ok := stated.(string); !ok || !kind.knownUnit(text) {
+			return refusal("invalid_unit", field, "has an unknown unit "+canonicaljson.Spelling(stated))
+		}
+	default:
+		return refusal("wrong_type", field, "must be a measure")
+	}
+	return nil
+}
+
+// wholeBeyondExact is the sign of a JSON whole number past 2^53 - 1, or 0 for anything else.
+func wholeBeyondExact(value interface{}) int {
+	switch typed := value.(type) {
+	case int64:
+		if typed > canonicaljson.MaxExactMagnitude || typed < -canonicaljson.MaxExactMagnitude {
+			return compareInt64(typed, 0)
+		}
+	case *big.Int:
+		if new(big.Int).Abs(typed).Cmp(maxExactInteger) > 0 {
+			return typed.Sign()
+		}
+	case float64:
+		if typed == math.Trunc(typed) && !math.IsInf(typed, 0) && math.Abs(typed) > canonicaljson.MaxExactMagnitude {
+			return compareFloat(typed, 0)
+		}
+	}
+	return 0
 }
 
 // ------------------------------------------------------------------------------ the rules
@@ -401,7 +466,7 @@ func checkItem(raw interface{}, where, unit string) error {
 	if err != nil {
 		return err
 	}
-	if err := dimensions(sides, where+"/dimensions", unit); err != nil {
+	if _, err := dimensions(sides, where+"/dimensions", unit, true); err != nil {
 		return err
 	}
 	return checkFields(item, where, []fieldRule{
@@ -477,17 +542,18 @@ func checkContainer(raw interface{}, where, unit string) error {
 	if err != nil {
 		return err
 	}
-	if err := dimensions(inner, where+"/inner_dimensions", unit); err != nil {
+	room, err := dimensions(inner, where+"/inner_dimensions", unit, true)
+	if err != nil {
 		return err
 	}
 	return checkFields(container, where, []fieldRule{
-		{"outer_dimensions", func(value interface{}, field string) error { return dimensions(value, field, unit) }},
+		{"outer_dimensions", solidBox(unit)},
 		{"tare_weight", measure(weightMeasure, weightUnit)}, {"max_payload", measure(weightMeasure, weightUnit)},
 		{"max_stack_density", measure(weightMeasure, weightUnit)}, {"max_items", atLeast(1)},
 		{"cost_minor", atLeast(0)}, {"void_fill_reserve_ratio", ratio(&one)},
 		{"access_directions", accessDirectionRule},
 		{"tag_limits", checkTagLimits}, {"rate_table", checkRateTable},
-		{"obstacles", func(value interface{}, field string) error { return checkObstacles(value, field, unit) }},
+		{"obstacles", func(value interface{}, field string) error { return checkObstacles(value, field, unit, room) }},
 		{"deformable_boundary", func(value interface{}, field string) error {
 			return checkDeformableBoundary(container, value, field, where)
 		}},
@@ -571,7 +637,10 @@ func checkMadeToMeasure(container map[string]interface{}, raw interface{}, field
 			return err
 		}
 	}
-	box := func(value interface{}, at string) error { return dimensions(value, at, unit) }
+	box := func(value interface{}, at string) error {
+		_, err := dimensions(value, at, unit, false)
+		return err
+	}
 	if err := checkFields(machine, field, []fieldRule{{"minimum", box}, {"increment", box}, {"outer_allowance", box},
 		{"cost_per_square_metre_minor", atLeast(0)}, {"tare_per_square_metre", measure(weightMeasure, weightUnit)},
 	}); err != nil {
@@ -615,21 +684,37 @@ func sideTicks(raw interface{}, unit string) [3]int64 {
 	return ticks
 }
 
-func dimensions(raw interface{}, where, unit string) error {
+// dimensions is a box's three sides, each a measure, then what they enclose; a box that holds
+// or is something has no empty side, while a made-to-measure step states its own rule for
+// zero (positive false). Returns the sides in ticks. O(1).
+func dimensions(raw interface{}, where, unit string, positive bool) ([3]*big.Int, error) {
+	var ticks [3]*big.Int
 	box, err := objectAt(raw, where)
 	if err != nil {
-		return err
+		return ticks, err
 	}
-	for _, side := range sides {
+	for axis, side := range sides {
 		value, err := required(box, side, where)
 		if err != nil {
-			return err
+			return ticks, err
 		}
-		if err := measure(lengthMeasure, unit)(value, where+domain.Pointer(side)); err != nil {
-			return err
+		field := where + domain.Pointer(side)
+		if ticks[axis], err = measureTicks(lengthMeasure, value, field, unit); err != nil {
+			return ticks, err
+		}
+		if positive && ticks[axis].Sign() == 0 {
+			return ticks, refusal("invalid_value", field, "must be positive")
 		}
 	}
-	return nil
+	return ticks, admission.Enclosure(ticks, where)
+}
+
+// solidBox is a rule for the dimensions of something that holds or is something.
+func solidBox(unit string) rule {
+	return func(value interface{}, field string) error {
+		_, err := dimensions(value, field, unit, true)
+		return err
+	}
 }
 
 // knownFields refuses a key the schema does not name in a closed object, never ignoring it.
@@ -697,7 +782,9 @@ func checkRateTable(raw interface{}, where string) error {
 	})
 }
 
-func checkObstacles(raw interface{}, where, unit string) error {
+// checkObstacles holds every obstacle, and each of its additional boxes, to the rules of a
+// placed box inside the container. O(boxes).
+func checkObstacles(raw interface{}, where, unit string, room [3]*big.Int) error {
 	entries, err := listAt(raw, where)
 	if err != nil {
 		return err
@@ -708,26 +795,101 @@ func checkObstacles(raw interface{}, where, unit string) error {
 		if err != nil {
 			return err
 		}
-		if origin := obstacle["origin"]; origin != nil {
-			point, err := objectAt(origin, at+"/origin")
-			if err != nil {
-				return err
-			}
-			for _, axis := range []string{"x", "y", "z"} {
-				if err := optional(point, axis, at+"/origin", measure(lengthMeasure, unit)); err != nil {
-					return err
-				}
-			}
+		if err := placedBox(obstacle, at, unit, room); err != nil {
+			return err
 		}
-		box, err := required(obstacle, "dimensions", at)
+		extra := obstacle["additional_boxes"]
+		if extra == nil {
+			continue
+		}
+		boxes := at + "/additional_boxes"
+		parts, err := listAt(extra, boxes)
 		if err != nil {
 			return err
 		}
-		if err := dimensions(box, at+"/dimensions", unit); err != nil {
-			return err
+		for position, part := range parts {
+			partAt := boxes + domain.Pointer(strconv.Itoa(position))
+			box, err := objectAt(part, partAt)
+			if err != nil {
+				return err
+			}
+			if err := placedBox(box, partAt, unit, room); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// placedBox is an optional origin and required dimensions, read in the request's unit like
+// every other length, lying inside the container; a null origin or coordinate is zero.
+func placedBox(box map[string]interface{}, at, unit string, room [3]*big.Int) error {
+	var origin map[string]interface{}
+	if raw := box["origin"]; raw != nil {
+		point, err := objectAt(raw, at+"/origin")
+		if err != nil {
+			return err
+		}
+		origin = point
+	}
+	var start [3]*big.Int
+	for axis, name := range []string{"x", "y", "z"} {
+		start[axis] = new(big.Int)
+		if value := origin[name]; value != nil {
+			ticks, err := measureTicks(lengthMeasure, value, at+"/origin"+domain.Pointer(name), unit)
+			if err != nil {
+				return err
+			}
+			start[axis] = ticks
+		}
+	}
+	sidesRaw, err := required(box, "dimensions", at)
+	if err != nil {
+		return err
+	}
+	extent, err := dimensions(sidesRaw, at+"/dimensions", unit, true)
+	if err != nil {
+		return err
+	}
+	for axis := range start {
+		if new(big.Int).Add(start[axis], extent[axis]).Cmp(room[axis]) > 0 {
+			return refusal("invalid_value", at, "lies outside inner_dimensions")
+		}
+	}
+	return nil
+}
+
+// checkTotalWeight holds every item's weight times its quantity, plus the heaviest tare, to
+// the weight ceiling: no container's gross weight can pass it. Every field has passed its
+// own rule. O(items + containers).
+func checkTotalWeight(items, containers []interface{}) error {
+	total := new(big.Int)
+	for _, raw := range items {
+		item := raw.(map[string]interface{})
+		count := int64(1)
+		if quantity, ok := canonicaljson.Integer(item["quantity"]); ok {
+			count = quantity
+		}
+		weight := weightOf(item, "weight")
+		total.Add(total, weight.Mul(weight, big.NewInt(count)))
+	}
+	heaviest := new(big.Int)
+	for _, raw := range containers {
+		if tare := weightOf(raw.(map[string]interface{}), "tare_weight"); tare.Cmp(heaviest) > 0 {
+			heaviest = tare
+		}
+	}
+	return admission.TotalWeight(total, heaviest)
+}
+
+// weightOf is a weight field that passed its rule, in ticks; absent or null is zero.
+func weightOf(record map[string]interface{}, name string) *big.Int {
+	value := record[name]
+	if value == nil {
+		return new(big.Int)
+	}
+	ticks, _ := weightTicks.read(value, weightUnit)
+	return ticks
 }
 
 // ------------------------------------------------------------------------------ plumbing

@@ -6,9 +6,10 @@ import (
 )
 
 // testdata/reference-cases.json was produced by running each case through the
-// reference engine's packvium.commerce at v1.0.0. Every entry carries exactly one of:
-// "result" (the canonical JSON answer), "input_error" (the CommerceInputError message)
-// or "failure" (an error the reference raises outside its input-error type).
+// reference engine's packvium.commerce at v1.0.0; the three cases whose answer changed in
+// v1.9.0 (a non-string needle, a negative resolved_at) were rerun at v1.9.0. Every entry
+// carries exactly one of: "result" (the canonical JSON answer), "input_error" (the
+// CommerceInputError message) or "failure" (an error the reference raises outside its input-error type).
 func TestReferenceCases(t *testing.T) {
 	data, err := ioutil.ReadFile("testdata/reference-cases.json")
 	if err != nil {

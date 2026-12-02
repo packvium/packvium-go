@@ -4,6 +4,93 @@ What changed in the Go module `github.com/packvium/packvium-go`, release by rele
 format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0]
+
+Answers every request the way Packvium 1.9.0 does in the other languages, checked byte for
+byte against the 1.9.0 conformance corpus: 473 packing requests, 12 refusal cases, 76
+commerce cases, the execution plan of every expected result, 494 operational-artifact cases,
+102 plan-revision cases, 304 malformed requests and 42 valid edge cases, the 3
+unsupported-placement and 12 unpacked-reason requests every engine must answer alike, and
+every case of the full result-validation suite. Every 1.8.0 expected result keeps its bytes.
+Each result's alternatives equal the reference's, and every fixture of a cover of the corpus
+gets the same answer when its measures are written in other units.
+
+Check these before upgrading:
+
+- **New refusals at the admission ceilings.** A length past 2^53 - 1 ticks, or a box whose
+  sides enclose more than 10^30 cubic ticks, is `invalid_request` / `above_maximum` at its
+  pointer. A weight, and every item's weight times its quantity plus the heaviest container
+  tare, may be at most 2^63 - 1 ticks; a weight written as a JSON number past 2^53 - 1 must be
+  written as a string.
+- **A side that reads as zero ticks is refused** as `invalid_value`, `must be positive`, at
+  its pointer. A cut-to-measure step keeps its own rule; `outer_allowance` may be zero.
+- **Obstacles are checked against their container.** An obstacle box, and each of its
+  `additional_boxes`, that lies outside the container is `invalid_value`,
+  `lies outside inner_dimensions`, at that box's pointer.
+- **`validation.ValidateResult` accepts a deck on piers.** `top_load_exceeded` now holds
+  `max_top_load` against the whole stack an item bears, shared among several bearers by
+  contact area, and names the overloaded bearer; the rule that held an item's whole weight
+  against each bearer's limit is gone. A result can newly carry
+  `centre_of_gravity_unsupported`.
+
+### Added
+
+- **Exact areas.** `domain.Area` holds an area in square ticks exactly, without allocating:
+  `domain.AreaOf`, `Dimensions.ExactBaseArea`, `Box.ExactOverlapAreaXY`,
+  `constraint.ContactEdge.ExactArea`, `constraint.DirectSupport.ExactArea`,
+  `DirectSupportView.ExactSupportingArea`, and the sort-key parts `algorithm.Area` and
+  `algorithm.NegatedArea`. `Area.Ratio` is the correctly rounded quotient.
+- **Exact measure readers.** `units.LengthTicksOf`, `units.ParseLengthTicks`,
+  `units.WeightTicksOf` and `units.ParseWeightTicks` return a measure's ticks as a
+  `*big.Int`, so a value past the 64-bit range can be refused with the ceiling it passed.
+- **Nesting columns.** `domain.ColumnLayers`, `domain.ColumnLayerZ` and
+  `domain.NestedOverlap`, and `domain.LatticeLayer` for a lattice index.
+- `algorithm.Deadline.Share(weight, total)`, a weighted share of what is left;
+  `constraint.LoadUnit.FootprintTicks2`, a compressible item's own footprint.
+
+### Changed
+
+- **Kilometre-scale requests are answered exactly.** Areas, volumes, support ratios and the
+  lattice arithmetic no longer pass through a 64-bit product, so a request whose areas or
+  volumes pass an int64 gets the reference's answer where it was refused; `support_ratio`
+  and `volume_utilization` are the correctly rounded quotient.
+- **A compressible item bears its load on its own footprint**, not its envelope's: under a
+  clearance the crush check, the compressed height and the occupied volume use the item's
+  own sides, in the packer and in `ValidateResult`.
+- **Nesting under a clearance shares the items' own overlap, and a deep column nests in
+  pairs**, in the packer, the lattice and `ValidateResult`.
+- **A plan beam compares every container type.** A `container_plan_beam_width` above 1 runs
+  at least width times types trials whatever `container_plan_node_limit` says.
+- **`ValidateResult` checks the centroid**: under a `minimum_support_ratio` above 0, an item
+  resting on at most half its base must keep its base centroid inside the convex hull of
+  its contact areas.
+- **`quality` gives the late-type neighbourhoods one start's share of the clock between
+  them**, so twenty item types no longer halve every other start's time.
+- **Obstacle input.** `additional_boxes` measures are read like every other length; an
+  obstacle `origin` that is not an object is `wrong_type`; a null `origin` or coordinate is
+  zero and a null `additional_boxes` is empty.
+- **Commerce policies.** A non-string value tested with `in` or `not_in` against text or an
+  object is not a member, where it failed the evaluation; a negative
+  `request.resolved_at` is a `*commerce.InputError`.
+- **The block solver finds a block's supporters once per commit**, O(m + b·s) where it was
+  O(b·m); answers are unchanged.
+
+### Deprecated
+
+- `Dimensions.BaseArea`, `Box.OverlapAreaXY` and `DirectSupportView.SupportingArea`, which
+  panic past the int64 range, and the `Area int64` fields of `constraint.ContactEdge` and
+  `constraint.DirectSupport`, which saturate there. Use the exact variants above.
+
+### Fixed
+
+- **`algorithm.MaxBoundSum` and `algorithm.MaxBoundValue` are copies.** Assigning to them
+  changed the ceilings the packer withholds a bound at; the packer now reads private limits.
+- **A narrow nesting item under a clearance** no longer reports a negative
+  `used_volume_ticks3`, and a deep nesting column no longer gets an answer `ValidateResult`
+  refuses.
+- **A request whose items weigh past the weight ceiling** is refused at admission; it failed
+  while its result was written.
+
 ## [1.8.0]
 
 Answers every request the way Packvium 1.8.0 does in the other languages, checked byte for
