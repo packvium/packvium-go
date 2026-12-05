@@ -194,6 +194,35 @@ func writeString(builder *strings.Builder, text string) error {
 	if !utf8.ValidString(text) {
 		return invalidString()
 	}
+	writeRunes(builder, text)
+	return nil
+}
+
+// Identifier is the canonical JSON array of values, for an identifier built from
+// caller-chosen ids such as a placement_id. Unlike Marshal it never refuses a string: a Go
+// string decoded from JSON is valid UTF-8 (a lone surrogate escape already reads as U+FFFD),
+// and any other invalid byte is written as U+FFFD. Strings and integers only; anything else
+// is written by Marshal. O(total length).
+func Identifier(values ...interface{}) string {
+	var builder strings.Builder
+	builder.WriteByte('[')
+	for index, value := range values {
+		if index > 0 {
+			builder.WriteByte(',')
+		}
+		if text, ok := value.(string); ok {
+			writeRunes(&builder, text)
+			continue
+		}
+		if err := write(&builder, value); err != nil {
+			builder.WriteString("null")
+		}
+	}
+	builder.WriteByte(']')
+	return builder.String()
+}
+
+func writeRunes(builder *strings.Builder, text string) {
 	builder.WriteByte('"')
 	for _, r := range text {
 		switch r {
@@ -220,7 +249,6 @@ func writeString(builder *strings.Builder, text string) error {
 		}
 	}
 	builder.WriteByte('"')
-	return nil
 }
 
 // Number is a float as ECMAScript's Number::toString writes it: the shortest digit string

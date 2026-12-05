@@ -38,6 +38,13 @@ type NormalisedInstance struct {
 	Shrinks bool
 }
 
+// ValuedInstance is a NormalisedInstance with its declared value, 0 when it declares none;
+// only maximum_value's own term reads the value.
+type ValuedInstance struct {
+	NormalisedInstance
+	Value int64
+}
+
 // NormalisedContainer is one container type as the formulas consume it; nil is undeclared.
 type NormalisedContainer struct {
 	Usable    *big.Int
@@ -66,25 +73,55 @@ func guardOutput(value *big.Int, quantity string) int64 {
 	return value.Int64()
 }
 
-// objectiveOrders are the objectives a bound is stated for, and where each reads the five
-// bounds: the position in ComputeObjectiveBounds' default-order vector of each of the
-// objective's own score keys. lowest_cost scores cost ahead of the container count, and the
-// permuted vector is still a bound; every other objective gets none.
-var objectiveOrders = map[string][]int{
-	"default":     {0, 1, 2, 3, 4},
-	"lowest_cost": {0, 2, 1, 3, 4},
+// boundKey is where an objective reads one of its bounds: a position in
+// ComputeObjectiveBounds' default-order vector, or, when term is set, the one key only that
+// objective ranks by.
+type boundKey struct {
+	position int
+	term     string
 }
+
+func positions(indexes ...int) []boundKey {
+	keys := make([]boundKey, len(indexes))
+	for index, position := range indexes {
+		keys[index] = boundKey{position: position}
+	}
+	return keys
+}
+
+func withTerm(at int, term string, keys []boundKey) []boundKey {
+	return append(append(append([]boundKey(nil), keys[:at]...), boundKey{term: term}), keys[at:]...)
+}
+
+// objectiveOrders are the objectives a bound is stated for, and where each reads its bounds.
+// lowest_cost scores cost ahead of the container count, and the permuted vector is still a
+// bound; maximum_value, open_dimension_height and maximum_volume each add one term for the
+// key only they rank by; shipping_cost and lowest_landed_cost get none, because a vector
+// compared against a score that ranks other quantities means nothing.
+var objectiveOrders = map[string][]boundKey{
+	"default":               positions(0, 1, 2, 3, 4),
+	"lowest_cost":           positions(0, 2, 1, 3, 4),
+	"maximum_value":         withTerm(1, valueForgone, positions(0, 1, 2, 3)),
+	"open_dimension_height": withTerm(1, achievedHeight, positions(0, 1, 2, 3)),
+	"maximum_volume":        withTerm(0, unpackedVolumePPM, positions(0, 1, 2, 3)),
+}
+
+const (
+	valueForgone      = "value_forgone"
+	achievedHeight    = "achieved_height"
+	unpackedVolumePPM = "unpacked_volume_ppm"
+)
 
 // ObjectiveBoundFor is the request's bound in objective's own score order, or nil where none
 // is stated: an objective with no bound, a request with a made_to_measure container (the
 // unused-volume key would read the machine maximum while the score reads the fabricated box),
-// or a request past a declared ceiling. The last withholds the bound and nothing else; the
-// pack is still answered. instances are every instance the request declares, fixed
-// placements included. A function of the request alone, so it never depends on the solver
-// that won or the clock: O(c) to refuse, O(n log n + c log c) to compute.
+// or a request past a declared ceiling, the predicate's or the objective's own term's. The
+// last withholds the bound and nothing else; the pack is still answered. instances are every
+// instance the request declares, fixed placements included. A function of the request alone,
+// so it never depends on the solver that won or the clock: O(c) to refuse,
+// O(n log n + c log c) to compute.
 func ObjectiveBoundFor(instances []domain.ItemInstance, containers []*domain.Container, objective string) []int64 {
-	order, stated := objectiveOrders[objective]
-	if !stated {
+	if _, stated := objectiveOrders[objective]; !stated {
 		return nil
 	}
 	for _, container := range containers {
@@ -92,19 +129,117 @@ func ObjectiveBoundFor(instances []domain.ItemInstance, containers []*domain.Con
 			return nil
 		}
 	}
-	vector := boundsOrNil(instances, containers)
-	if vector == nil {
-		return nil
-	}
-	bound := make([]int64, len(order))
-	for index, position := range order {
-		bound[index] = vector[position]
-	}
-	return bound
+	valued, normalisedContainers, floors := normalise(instances, containers)
+	return objectiveBoundFrom(valued, normalisedContainers, floors, objective)
 }
 
-// boundsOrNil is ComputeObjectiveBounds, nil where the refusal predicate declines.
-func boundsOrNil(instances []domain.ItemInstance, containers []*domain.Container) (vector []int64) {
+// ObjectiveBoundFromNormalised is ObjectiveBoundFor from the numbers the formulas consume, the
+// shape the shared corpus records: nil for an objective with no bound or where a ceiling
+// withholds it.
+func ObjectiveBoundFromNormalised(instances []ValuedInstance, containers []NormalisedContainer,
+	objective string) []int64 {
+	return objectiveBoundFrom(instances, containers, floorsOf(containers), objective)
+}
+
+func objectiveBoundFrom(instances []ValuedInstance, containers []NormalisedContainer, floors []*big.Int,
+	objective string) []int64 {
+	order, stated := objectiveOrders[objective]
+	if !stated {
+		return nil
+	}
+	return withheldOnOverflow(func() []int64 {
+		vector := boundsFrom(unvalued(instances), containers, floors)
+		bound := make([]int64, len(order))
+		for index, key := range order {
+			if key.term == "" {
+				bound[index] = vector[key.position]
+				continue
+			}
+			bound[index] = objectiveTerm(key.term, instances, containers, floors, vector[0])
+		}
+		return bound
+	})
+}
+
+// objectiveTerm is the bound on the one key an objective ranks by and the default does not.
+// Each is conditional on the keys before it, as boundsFrom's are: the value and height terms
+// hold for every packing that leaves exactly unpacked instances behind, and the volume term
+// leads its objective and holds for every packing. Each sorts at most one list of n values,
+// so the request bound stays O(n log n + c log c).
+func objectiveTerm(term string, instances []ValuedInstance, containers []NormalisedContainer, floors []*big.Int,
+	unpacked int64) int64 {
+	if term == valueForgone {
+		return valueForgoneBound(instances, unpacked)
+	}
+	volumes := make([]*big.Int, len(instances))
+	nests := false
+	for index, instance := range instances {
+		volumes[index] = instance.Volume
+		nests = nests || instance.Shrinks
+	}
+	if term == achievedHeight {
+		return achievedHeightBound(volumes, nests, unpacked, floors)
+	}
+	return unpackedVolumeBound(volumes, nests, containers)
+}
+
+// valueForgoneBound is maximum_value's second key: whichever unpacked instances are left
+// behind, their value is at least that of the unpacked least valuable. Values are
+// non-negative, so the running sum only grows, and it is refused as soon as it passes the
+// portable ceiling.
+func valueForgoneBound(instances []ValuedInstance, unpacked int64) int64 {
+	values := make([]int64, len(instances))
+	for index, instance := range instances {
+		values[index] = instance.Value
+	}
+	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+	total := new(big.Int)
+	for index := int64(0); index < unpacked && index < int64(len(values)); index++ {
+		guardOutput(total.Add(total, big.NewInt(values[index])), "value forgone")
+	}
+	return total.Int64()
+}
+
+// achievedHeightBound is open_dimension_height's second key, the summed tops in ticks. A
+// container holding volume v on floor A stands at least v / A tall, because its placements
+// are disjoint boxes inside A x top. Summed over the opened containers that is at least the
+// placed volume over the widest floor, and the score is an integer. The placed volume is at
+// least everything but the unpacked largest. An instance that occupies less than its box
+// breaks the disjoint-boxes step, so the term is dropped.
+func achievedHeightBound(volumes []*big.Int, nests bool, unpacked int64, floors []*big.Int) int64 {
+	var widest *big.Int
+	for _, floor := range floors {
+		if floor.Sign() > 0 && (widest == nil || floor.Cmp(widest) > 0) {
+			widest = floor
+		}
+	}
+	if nests || unpacked >= int64(len(volumes)) || widest == nil {
+		return 0
+	}
+	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Cmp(volumes[j]) > 0 })
+	return guardOutput(ceilDivBig(sumBig(volumes[unpacked:]), widest), "achieved height")
+}
+
+// unpackedVolumeBound is maximum_volume's first key: the volume no inventory can hold, as the
+// score's own rounded-up share of the requested volume. The packed volume is at most the
+// summed usable capacity, so at least the rest is left behind whatever the geometry does.
+// Unlimited inventory holds everything, and an instance that occupies less than its box stops
+// nominal volumes summing, so both give 0.
+func unpackedVolumeBound(volumes []*big.Int, nests bool, containers []NormalisedContainer) int64 {
+	requested := sumBig(volumes)
+	capacity := guardFinite(volumeCapacity(containers))
+	if nests || requested.Sign() == 0 || capacity == nil {
+		return 0
+	}
+	left := new(big.Int).Sub(requested, capacity)
+	if left.Sign() < 0 {
+		left.SetInt64(0)
+	}
+	return ceilDivBig(left.Mul(left, scorePPM), requested).Int64()
+}
+
+// withheldOnOverflow is compute's bound, nil where a ceiling declines.
+func withheldOnOverflow(compute func() []int64) (vector []int64) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if refusal, ok := recovered.(Refusal); ok {
@@ -116,7 +251,7 @@ func boundsOrNil(instances []domain.ItemInstance, containers []*domain.Container
 			panic(recovered)
 		}
 	}()
-	return ComputeObjectiveBounds(instances, containers)
+	return compute()
 }
 
 // BoundStatement is what one result states against its request's bound: the prefix of the
@@ -166,11 +301,31 @@ func StatementOf(score, bound []int64) *BoundStatement {
 // alike; a request past the refusal predicate panics with a Refusal carrying a
 // *BoundOverflowError (ObjectiveBoundFor withholds the bound instead).
 func ComputeObjectiveBounds(instances []domain.ItemInstance, containers []*domain.Container) []int64 {
-	normalisedInstances := make([]NormalisedInstance, len(instances))
+	valued, normalisedContainers, floors := normalise(instances, containers)
+	return boundsFrom(unvalued(valued), normalisedContainers, floors)
+}
+
+func unvalued(instances []ValuedInstance) []NormalisedInstance {
+	plain := make([]NormalisedInstance, len(instances))
+	for index, instance := range instances {
+		plain[index] = instance.NormalisedInstance
+	}
+	return plain
+}
+
+// normalise is the request as the formulas consume it, with each container's floor area
+// exactly beside its int64 BaseArea. O(n + c).
+func normalise(instances []domain.ItemInstance, containers []*domain.Container) ([]ValuedInstance,
+	[]NormalisedContainer, []*big.Int) {
+	normalisedInstances := make([]ValuedInstance, len(instances))
 	for index, instance := range instances {
 		item := instance.Item()
-		normalisedInstances[index] = NormalisedInstance{item.Dimensions().Volume(), item.Weight().Ticks(),
-			OccupiesLessThanItsBox(item)}
+		value := int64(0)
+		if declared := item.Value(); declared != nil {
+			value = *declared
+		}
+		normalisedInstances[index] = ValuedInstance{NormalisedInstance{item.Dimensions().Volume(), item.Weight().Ticks(),
+			OccupiesLessThanItsBox(item)}, value}
 	}
 	normalisedContainers := make([]NormalisedContainer, len(containers))
 	floors := make([]*big.Int, len(containers))
@@ -187,17 +342,21 @@ func ComputeObjectiveBounds(instances []domain.ItemInstance, containers []*domai
 			container.CostMinor()}
 		floors[index] = floor.Big()
 	}
-	return boundsFrom(normalisedInstances, normalisedContainers, floors)
+	return normalisedInstances, normalisedContainers, floors
 }
 
 // BoundsFromNormalised is the same bounds from the numbers the formulas consume, the shape the
 // shared corpus records.
 func BoundsFromNormalised(instances []NormalisedInstance, containers []NormalisedContainer) []int64 {
+	return boundsFrom(instances, containers, floorsOf(containers))
+}
+
+func floorsOf(containers []NormalisedContainer) []*big.Int {
 	floors := make([]*big.Int, len(containers))
 	for index, container := range containers {
 		floors[index] = big.NewInt(container.BaseArea)
 	}
-	return boundsFrom(instances, containers, floors)
+	return floors
 }
 
 // boundsFrom is BoundsFromNormalised with each container's floor area given exactly, beside

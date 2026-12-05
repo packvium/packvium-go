@@ -88,6 +88,7 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 	var issues []ResultIssue
 	validated := materializeLattices(coordinatesRequired, result, context, &issues)
 	checkStructure(validated, &issues)
+	checkCurrency(request, validated, &issues)
 	checkAlgorithmMetrics(validated, &issues)
 	checkEffortBudget(request, validated, &issues)
 	checkResultFacts(validated, &issues)
@@ -97,6 +98,7 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 	fabricated := checkContainers(validated, result, context, globalSupport, &issues)
 	checkContainerCounts(validated, configuration, context, &issues)
 	checkFixedPlacements(request, validated, unit, &issues)
+	checkPlacementIDs(result, &issues)
 	checkGroups(request, validated, &issues)
 	checkSolverSelection(request, validated, &issues)
 	score := checkObjective(request, validated, context, fabricated, &issues)

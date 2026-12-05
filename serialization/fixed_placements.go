@@ -10,7 +10,7 @@ import (
 
 var (
 	fixedRequired = []string{"item_type", "container_type", "orientation"}
-	fixedFields   = []string{"item_type", "container_type", "orientation", "container_instance", "position"}
+	fixedFields   = []string{"item_type", "container_type", "orientation", "container_instance", "position", "placement_id"}
 )
 
 func malformed(detail, field string) error {
@@ -19,8 +19,9 @@ func malformed(detail, field string) error {
 
 // decodeFixedPlacements reads the request's fixed placements, or refuses the first entry that
 // is not the schema's shape. Nothing is coerced: "1" and true are not instances, and a list is
-// not a position. An absent or null field is no fixed placements. O(f).
-func decodeFixedPlacements(raw interface{}, unit string) ([]domain.FixedPlacement, error) {
+// not a position. An absent or null field is no fixed placements. hulls names the item types
+// that are convex hulls, the only ones a signed orientation may fix. O(f).
+func decodeFixedPlacements(raw interface{}, unit string, hulls map[string]bool) ([]domain.FixedPlacement, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -30,7 +31,7 @@ func decodeFixedPlacements(raw interface{}, unit string) ([]domain.FixedPlacemen
 	}
 	for index, entry := range entries {
 		where := "fixed_placements[" + strconv.Itoa(index) + "]"
-		if err := requireFixedShape(entry, where, domain.Pointer("fixed_placements", strconv.Itoa(index)), unit); err != nil {
+		if err := requireFixedShape(entry, where, domain.Pointer("fixed_placements", strconv.Itoa(index)), unit, hulls); err != nil {
 			return nil, err
 		}
 	}
@@ -45,7 +46,7 @@ func decodeFixedPlacements(raw interface{}, unit string) ([]domain.FixedPlacemen
 	return fixed, nil
 }
 
-func requireFixedShape(raw interface{}, where, field, unit string) error {
+func requireFixedShape(raw interface{}, where, field, unit string, hulls map[string]bool) error {
 	entry, ok := raw.(map[string]interface{})
 	if !ok {
 		return malformed(where+" is an object", field)
@@ -67,10 +68,11 @@ func requireFixedShape(raw interface{}, where, field, unit string) error {
 			return malformed(where+"."+name+" is a non-empty string", field+"/"+name)
 		}
 	}
-	if !pointshape.IsOrientation(entry["orientation"]) {
-		return malformed(where+".orientation "+pointshape.OrientationRule(), field+"/orientation")
+	if err := requireOrientation(entry["orientation"], hulls[entry["item_type"].(string)], where, field+"/orientation"); err != nil {
+		return err
 	}
-	if instance, ok := containerInstance(entry); !ok || instance < 1 {
+	instance, ok := containerInstance(entry)
+	if !ok || instance < 1 {
 		return malformed(where+".container_instance counts from 1", field+"/container_instance")
 	}
 	position := positionOf(entry)
@@ -89,6 +91,58 @@ func requireFixedShape(raw interface{}, where, field, unit string) error {
 			}
 			return malformed(where+".position."+axis+" is a measure", field+"/position/"+axis)
 		}
+	}
+	return requireStatedPlacementID(entry, point, unit, instance, where, field)
+}
+
+// requireOrientation holds a fixed orientation to its item's vocabulary: an unknown code is
+// malformed with the vocabulary listed (six codes for a box), and a signed code fixing a
+// non-hull is invalid_value. Whether the item allows it is admission's rule. O(1).
+func requireOrientation(value interface{}, hull bool, where, field string) error {
+	reason, detail := pointshape.OrientationRefusal(value, hull, where+".orientation")
+	switch reason {
+	case "":
+		return nil
+	case "not_allowed":
+		reason = "malformed"
+	}
+	return domain.NewFixedPlacementError(reason, field, detail)
+}
+
+// requireStatedPlacementID holds an entry's optional placement_id to the id its result
+// placement will carry, the canonical JSON of [<container_type>#<container_instance>, x, y,
+// z, <item_type>, <orientation>] with the position in ticks; null is absent. A non-string is
+// malformed; a string naming another placement is invalid_value. A coordinate past 2^53 - 1
+// has no canonical spelling and lies outside every container, which admission refuses, so the
+// id is not judged then. O(1).
+func requireStatedPlacementID(entry, point map[string]interface{}, unit string, instance int64, where, field string) error {
+	value := entry["placement_id"]
+	if value == nil {
+		return nil
+	}
+	stated, ok := value.(string)
+	if !ok {
+		return malformed(where+".placement_id is a string", field+"/placement_id")
+	}
+	var ticks [3]int64
+	for index, axis := range pointshape.Axes {
+		raw, present := point[axis]
+		if !present {
+			continue
+		}
+		length, err := parseLength(raw, unit)
+		if err != nil || length.Ticks() > canonicaljson.MaxExactMagnitude {
+			return nil
+		}
+		ticks[index] = length.Ticks()
+	}
+	position, _ := domain.NewPoint(ticks[0], ticks[1], ticks[2])
+	containerID := entry["container_type"].(string) + "#" + strconv.FormatInt(instance, 10)
+	expected := domain.PlacementID(containerID, position, entry["item_type"].(string),
+		domain.Rotation(entry["orientation"].(string)))
+	if stated != expected {
+		return domain.NewFixedPlacementError("invalid_value", field+"/placement_id",
+			where+".placement_id must be "+canonicaljson.Spelling(expected))
 	}
 	return nil
 }
@@ -132,6 +186,10 @@ func buildFixedPlacement(entry map[string]interface{}, unit string) (domain.Fixe
 		return domain.FixedPlacement{}, err
 	}
 	instance, _ := containerInstance(entry)
-	return domain.NewFixedPlacement(entry["item_type"].(string), entry["container_type"].(string), position,
+	fixed, err := domain.NewFixedPlacement(entry["item_type"].(string), entry["container_type"].(string), position,
 		rotation, instance)
+	if stated, ok := entry["placement_id"].(string); ok && err == nil {
+		fixed = fixed.WithPlacementID(stated)
+	}
+	return fixed, err
 }

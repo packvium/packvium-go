@@ -75,13 +75,7 @@ func objectiveOf(result interface{}, context *checkContext, fabricated *orderedM
 		achievedHeight = add(achievedHeight, top)
 		if billed && terms.divisor != nil {
 			gross := pyInt(get(get(packed, "gross_weight", newJSONObject()), "ticks", bi(0)), "gross_weight")
-			size := spec.inner
-			switch {
-			case spec.flatBag:
-				size = achievedExtent(packed, context.clearance)
-			case spec.outer != nil:
-				size = *spec.outer
-			}
+			size := billedSize(packed, spec, context.clearance)
 			charged := maxInt(gross, dimensionalWeight(size, integer(terms.divisor, "dimensional_weight_divisor"),
 				text(terms.lengthUnit, "dimensional_weight_length_unit"), text(terms.weightUnit, "dimensional_weight_weight_unit")))
 			billable = add(billable, charged)

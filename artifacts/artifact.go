@@ -32,7 +32,7 @@ const Format = "packvium-operational-artifact/v1"
 // SuiteVersion is the suite version of this builder, the same string in every engine of one
 // release. The engine's own name is deliberately not recorded: correct builders naming
 // themselves would emit different documents.
-const SuiteVersion = "1.9.0"
+const SuiteVersion = "1.10.0"
 
 // SolverFields are the deterministic part of result.algorithm. duration_ms is wall-clock time
 // and never enters an artifact.
@@ -85,7 +85,11 @@ func Build(request, result interface{}, loadingOrders map[int][]int) (map[string
 	if err := requireObjects(resultObject); err != nil {
 		return nil, err
 	}
-	plan, err := execution.BuildPlan(requestObject, resultObject, loadingOrders)
+	stripped, err := withoutPlacementIDs(resultObject)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := execution.BuildPlan(requestObject, stripped, loadingOrders)
 	if err != nil {
 		return nil, refuse(CodeInvalidPlanInput, "%s", err.Error())
 	}
@@ -558,6 +562,47 @@ func requireObjects(result map[string]interface{}) error {
 		}
 	}
 	return nil
+}
+
+// withoutPlacementIDs is the result as the v1 artifact reads it: every placement without its
+// placement_id. v1 is closed, and its embedded plan and placement references predate the id,
+// so a plan built from a 1.10 result would otherwise gain a field inside a closed document.
+// The id is recoverable from what v1 does carry: the canonical JSON of the result's
+// containers[container_index].id and the reference's position_ticks, item_type and
+// orientation. Read after requireObjects, so every entry is an object; copies only what it
+// changes, O(P).
+func withoutPlacementIDs(result map[string]interface{}) (map[string]interface{}, error) {
+	containers, err := listOf(result["containers"], "result.containers")
+	if err != nil {
+		return nil, err
+	}
+	copied := make([]interface{}, len(containers))
+	for index, container := range containers {
+		placements, err := placementsOf(index, container)
+		if err != nil {
+			return nil, err
+		}
+		stripped := make([]interface{}, len(placements))
+		for position, placement := range placements {
+			entry := shallowCopy(placement.(map[string]interface{}))
+			delete(entry, "placement_id")
+			stripped[position] = entry
+		}
+		entry := shallowCopy(container.(map[string]interface{}))
+		entry["placements"] = stripped
+		copied[index] = entry
+	}
+	entry := shallowCopy(result)
+	entry["containers"] = copied
+	return entry, nil
+}
+
+func shallowCopy(object map[string]interface{}) map[string]interface{} {
+	copied := make(map[string]interface{}, len(object))
+	for name, value := range object {
+		copied[name] = value
+	}
+	return copied
 }
 
 func placementsOf(index int, container interface{}) ([]interface{}, error) {

@@ -6,6 +6,7 @@ import (
 
 	"github.com/packvium/packvium-go/compression"
 	"github.com/packvium/packvium-go/hull"
+	"github.com/packvium/packvium-go/internal/orientation"
 	"github.com/packvium/packvium-go/internal/pyrepr"
 	"github.com/packvium/packvium-go/internal/refusal"
 	"github.com/packvium/packvium-go/units"
@@ -77,9 +78,9 @@ type Item struct {
 // hullShapes memoises the rotated hull per rotation. Building one is O(v^4), and it
 // depends only on the item and the rotation, never on where a candidate sits.
 type hullShapes struct {
-	once   [6]sync.Once
-	shapes [6]*hull.Shape
-	errs   [6]error
+	once   [24]sync.Once
+	shapes [24]*hull.Shape
+	errs   [24]error
 }
 
 // NewItem validates a spec in the reference order, so a request breaking several rules is
@@ -88,10 +89,17 @@ func NewItem(spec ItemSpec) (*Item, error) {
 	if err := validateItem(spec); err != nil {
 		return nil, err
 	}
+	if spec.ShapeType != ConvexHull {
+		for _, rotation := range spec.AllowedRotations {
+			if rotation.IsSigned() {
+				return nil, refusal.New("invalid_value", orientation.SignedCodeNeedsAHull)
+			}
+		}
+	}
 	frozen := spec
 	frozen.AllowedRotations = nil
 	for _, rotation := range spec.AllowedRotations {
-		if !spec.KeepUpright || (rotation == LWH || rotation == WLH) {
+		if !spec.KeepUpright || rotation.IsUpright() {
 			frozen.AllowedRotations = append(frozen.AllowedRotations, rotation)
 		}
 	}
@@ -261,7 +269,10 @@ func (i *Item) StackingRefusal(upperGroup *string) string {
 
 // HullShape is the item's hull in one rotation, built at most once per rotation.
 func (i *Item) HullShape(rotation Rotation) (*hull.Shape, error) {
-	index := rotationIndex(rotation)
+	index := rotation.TableIndex()
+	if index < 0 {
+		return nil, fmt.Errorf("unknown rotation %q", rotation)
+	}
 	i.shapes.once[index].Do(func() {
 		i.shapes.shapes[index], i.shapes.errs[index] = hull.ShapeFor(i.spec.HullVertices, string(rotation))
 	})

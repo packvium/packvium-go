@@ -122,7 +122,7 @@ func axlesAdmitAlone(container *domain.Container, envelopes []domain.Dimensions,
 // and for a flat bag the girth rule too, so a bag too thin for an item proves it unplaceable.
 func fitsAlone(container *domain.Container, dimensions domain.Dimensions) bool {
 	if container.IsFlatBag() {
-		return domain.FitsFlatBagAlone(container.InnerDimensions(), dimensions)
+		return domain.FitsBagAlone(container.InnerDimensions(), dimensions, container.SideGussetTicks())
 	}
 	return dimensions.FitsInside(container.InnerDimensions())
 }

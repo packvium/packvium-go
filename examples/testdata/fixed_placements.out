@@ -34,3 +34,16 @@
   Nothing is solved when the starting point is impossible: a plan built on a
   collision or an overweight trailer would be wrong before the first pallet moved.
   `cannot_hold` names the fixed set as a whole; the detail says what is wrong.
+
+==============================================================================
+4. A store pallet is loaded, and the next plan quotes it by its id
+==============================================================================
+  placement_id: ["trailer#1",19200000,19200000,0,"store-pallet","WLH"]
+  the replan keeps it: True
+  an id that names another orientation: invalid_value, /fixed_placements/4/placement_id
+
+  Every placement carries `placement_id`, the canonical JSON of its container id,
+  position in ticks, item type and orientation, so it is unique within a result and
+  any engine computes the same one. A fixed placement may quote it; it must then
+  name exactly the box the other fields describe, so a copy-paste slip is refused
+  rather than packed around.

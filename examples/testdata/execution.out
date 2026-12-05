@@ -61,7 +61,7 @@
 4. One plan, four engines, the same bytes
 ==============================================================================
 
-  canonical form: 1935 bytes, first 68 of them
+  canonical form: 2254 bytes, first 68 of them
     {"alternatives":[{"facts":{"alternative_index":0,"first_difference":...
 
   Hand the same *result* to all four adapters and they emit the same bytes. That
@@ -71,17 +71,19 @@
   It does not follow that four engines packing the same *request* agree. Python
   and PHP are held to identical placements and do produce this exact form; Rust
   and JavaScript are held to a valid answer at or above the objective floor, and
-  `examples/execution.mjs` prints 1280 bytes here rather than 1877 for that
-  reason. Whose packing is better is a question the plan never answers.
+  `examples/execution.mjs` prints another byte count here for that reason.
+  Whose packing is better is a question the plan never answers.
 
 ==============================================================================
 5. The operator pins a box, and gets a second plan — never an edited one
 ==============================================================================
 
   locked: printer LWH at (0, 0, 0)
+  by id:  ["crate#1",0,0,0,"printer","LWH"]
   The lock is read out of the plan's own placement reference. That is the only
   reason the two can be trusted to mean the same box: there is no second address
-  format to drift.
+  format to drift. It is checked by `placement_id` alone, so a re-solve that opens
+  the same containers in another order still finds it.
 
   preserved: True
   the approved plan is untouched: True

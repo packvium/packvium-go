@@ -111,27 +111,20 @@ func compareVertices(left, right vertex) int {
 	return 0
 }
 
-// rotateHull reorients a hull the way the rotation table reorients its box, flipping one axis
-// on an odd permutation so it stays a proper rotation, translated so its bounds start at 0.
-func rotateHull(vertices []vertex, axes [3]int) []vertex {
-	inversions := 0
-	for first := 0; first < 3; first++ {
-		for second := first + 1; second < 3; second++ {
-			if axes[first] > axes[second] {
-				inversions++
-			}
-		}
-	}
+// rotateHull reorients a hull by one of the 24 proper rotations, v'[i] = s[i] * v[src[i]], so
+// it is never mirrored, translated so its bounds start at 0.
+func rotateHull(vertices []vertex, rotation rotationEntry) []vertex {
 	if len(vertices) == 0 {
 		panic(shapeRefusal("a hull without vertices"))
 	}
 	turned := make([]vertex, len(vertices))
 	for index, point := range vertices {
-		x := point[axes[0]]
-		if inversions%2 == 1 {
-			x = neg(x)
+		for axis := 0; axis < 3; axis++ {
+			turned[index][axis] = point[rotation.axes[axis]]
+			if rotation.signs[axis] < 0 {
+				turned[index][axis] = neg(turned[index][axis])
+			}
 		}
-		turned[index] = vertex{x, point[axes[1]], point[axes[2]]}
 	}
 	low := turned[0]
 	for _, point := range turned {

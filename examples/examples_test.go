@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-// The Python examples' output at v1.9.0, kept beside the programs so the test runs wherever
+// The Python examples' output at v1.10.0, kept beside the programs so the test runs wherever
 // the module does, with no checkout of the suite repository.
 const referenceDirectory = "testdata"
 
@@ -32,8 +32,7 @@ var languageWording = map[string]map[string]string{
 		"the full result as a plain map is what examples/serialization explores:": "the full result as a plain dict is what serialization.py explores:",
 	},
 	"serialization": {
-		"  sending one anyway: unsupported_feature: the Go engine does not yet implement container.pallet_overhang_limit; the reque": "  sending one anyway: unsupported_feature: the Python engine does not yet implement container.pallet_overhang_limit; the r",
-		"fields this engine refuses by name: map[container:[pallet_overhang_limit]]":                                                 "fields this engine refuses by name: {'container': ('pallet_overhang_limit',)}",
+		"  sending one anyway: unsupported_feature: the Go engine does not yet implement container.pallet_overhang_limit+axles; the": "  sending one anyway: unsupported_feature: the Python engine does not yet implement container.pallet_overhang_limit+axles;",
 		"the CLI takes exactly the document above:  echo '...' | go run ./cmd/packvium":                                              "the CLI takes exactly the document above:  echo '...' | python3 -m packvium",
 	},
 	"extensions": {
@@ -56,8 +55,8 @@ var languageWording = map[string]map[string]string{
 		"  It does not follow that every engine packing the same *request* agrees. Python,": "  It does not follow that four engines packing the same *request* agree. Python",
 		"  PHP, Java, .NET and Go return identical results at the same version; Rust and":   "  and PHP are held to identical placements and do produce this exact form; Rust",
 		"  JavaScript return a valid answer at or above the objective floor, so their plan": "  and JavaScript are held to a valid answer at or above the objective floor, and",
-		"  for this request can be a different length. Whose packing is better is a":        "  `examples/execution.mjs` prints 1280 bytes here rather than 1877 for that",
-		"  question the plan never answers.":                                                "  reason. Whose packing is better is a question the plan never answers.",
+		"  for this request can be a different length. Whose packing is better is a":        "  `examples/execution.mjs` prints another byte count here for that reason.",
+		"  question the plan never answers.":                                                "  Whose packing is better is a question the plan never answers.",
 		"  preserved: true":                                                                 "  preserved: True",
 		"  the approved plan is untouched: true":                                            "  the approved plan is untouched: True",
 		"  a lock the solve cannot honour -> preserved=false, 1 lock reported back":         "  a lock the solve cannot honour -> preserved=False, 1 lock reported back",
@@ -73,6 +72,9 @@ var languageWording = map[string]map[string]string{
 	},
 	"reproducibility": {
 		"  `time_limit`, and `ReplayLevel` refuses to promise a replay.": "  `time_limit`, and `replay_level` refuses to promise a replay.",
+	},
+	"fixed_placements": {
+		"  the replan keeps it: true": "  the replan keeps it: True",
 	},
 	"revisions": {
 		"  revision 0, parent nil": "  revision 0, parent None",

@@ -10,11 +10,14 @@ import (
 	"math/big"
 
 	"github.com/packvium/packvium-go/internal/ints"
+	"github.com/packvium/packvium-go/internal/orientation"
 	"github.com/packvium/packvium-go/internal/refusal"
 	"github.com/packvium/packvium-go/units"
 )
 
-// Rotation names which item axis lies along each container axis.
+// Rotation names which item axis lies along each container axis. The six legacy codes are a
+// box's whole vocabulary; a convex hull may also take the 18 signed codes, such as "-L-W+H",
+// that spell the sign of each axis. Table order is the tie-break order.
 type Rotation string
 
 const (
@@ -26,18 +29,37 @@ const (
 	HWL Rotation = "HWL"
 )
 
-// AllRotations is every rotation in declaration order.
+// AllRotations is the six legacy codes in table order: an item's default list, and every box
+// a cuboid can make.
 func AllRotations() []Rotation { return []Rotation{LWH, LHW, WLH, WHL, HLW, HWL} }
 
-// UprightRotations keeps the item's height vertical.
+// UprightRotations is the legacy codes keep_upright leaves of the default list.
 func UprightRotations() []Rotation { return []Rotation{LWH, WLH} }
 
-// ParseRotation reads a rotation name.
+// EveryRotation is all 24 proper rotations in table order; the 18 past AllRotations need a
+// convex hull.
+func EveryRotation() []Rotation {
+	codes := orientation.Codes()
+	rotations := make([]Rotation, len(codes))
+	for index, code := range codes {
+		rotations[index] = Rotation(code)
+	}
+	return rotations
+}
+
+// IsSigned reports whether the rotation is one of the 18 signed codes a hull alone may take.
+func (r Rotation) IsSigned() bool { return orientation.IsSigned(string(r)) }
+
+// IsUpright reports whether the item's own height stays vertical and pointing up.
+func (r Rotation) IsUpright() bool { return orientation.IsUpright(string(r)) }
+
+// TableIndex is the rotation's position in table order, or -1 for an unknown code. O(1).
+func (r Rotation) TableIndex() int { return orientation.Index(string(r)) }
+
+// ParseRotation reads any of the 24 rotation codes.
 func ParseRotation(name string) (Rotation, error) {
-	for _, rotation := range AllRotations() {
-		if string(rotation) == name {
-			return rotation, nil
-		}
+	if orientation.Known(name) {
+		return Rotation(name), nil
 	}
 	return "", fmt.Errorf("'%s' is not a valid Rotation", name)
 }
@@ -114,22 +136,15 @@ func (d Dimensions) MaxEdge() int64 {
 	return ints.Max(d.length.Ticks(), d.width.Ticks(), d.height.Ticks())
 }
 
-// Rotated returns the dimensions as laid out by rotation.
+// Rotated returns the dimensions as laid out by rotation; a box ignores a signed code's
+// signs, so it takes the extents of its permutation. An unknown code leaves them as declared.
 func (d Dimensions) Rotated(rotation Rotation) Dimensions {
-	l, w, h := d.length, d.width, d.height
-	switch rotation {
-	case LHW:
-		return Dimensions{l, h, w}
-	case WLH:
-		return Dimensions{w, l, h}
-	case WHL:
-		return Dimensions{w, h, l}
-	case HLW:
-		return Dimensions{h, l, w}
-	case HWL:
-		return Dimensions{h, w, l}
+	axes, ok := orientation.SourceAxes(string(rotation))
+	if !ok {
+		return d
 	}
-	return d
+	sides := [3]units.Length{d.length, d.width, d.height}
+	return Dimensions{sides[axes[0]], sides[axes[1]], sides[axes[2]]}
 }
 
 // OrientedDimensions pairs a rotation with the dimensions it produces.

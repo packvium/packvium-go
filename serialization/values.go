@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/packvium/packvium-go/internal/jsonvalue"
-	objectrefusal "github.com/packvium/packvium-go/internal/refusal"
+	wiremeasure "github.com/packvium/packvium-go/internal/measure"
 	"github.com/packvium/packvium-go/units"
 )
 
@@ -49,27 +49,7 @@ func (o object) get(key string) (interface{}, bool) {
 }
 
 // toText is the reference's str() of a JSON scalar.
-func toText(value interface{}) string {
-	switch typed := value.(type) {
-	case string:
-		return typed
-	case bool:
-		if typed {
-			return "True"
-		}
-		return "False"
-	case int64:
-		return strconv.FormatInt(typed, 10)
-	case *big.Int:
-		return typed.String()
-	case float64:
-		return jsonvalue.FloatRepr(typed)
-	case nil:
-		return "None"
-	}
-	encoded, _ := jsonvalue.Canonical(value)
-	return encoded
-}
+func toText(value interface{}) string { return jsonvalue.Text(value) }
 
 func (o object) text(key, fallback string) string {
 	if value, ok := o.get(key); ok {
@@ -269,92 +249,18 @@ func (o object) tagSet(key string) ([]string, error) {
 	return o.strings(key)
 }
 
-// quantity turns a JSON magnitude into a units.Quantity, keeping floats out of geometry.
-func quantity(value interface{}, kind string) (units.Quantity, error) {
-	switch typed := value.(type) {
-	case int64:
-		return units.IntQuantity(typed), nil
-	case *big.Int:
-		return units.BigQuantity(typed), nil
-	case bool:
-		// A boolean is a number to the reference's arithmetic, but never a measure anyone wrote.
-		return units.Quantity{}, objectrefusal.New("wrong_type", "a boolean is not a measure")
-	case string:
-		return units.TextQuantity(typed), nil
-	case float64:
-		// A fraction in binary floating point is not the decimal the caller wrote; an integral
-		// float is exact, and JavaScript cannot send anything else for 100.
-		if typed != math.Trunc(typed) || math.IsInf(typed, 0) {
-			return units.Quantity{}, objectrefusal.New("wrong_type", fmt.Sprintf("float %s input is intentionally rejected; use a decimal string", kind))
-		}
-		whole, _ := big.NewFloat(typed).Int(nil)
-		return units.BigQuantity(whole), nil
-	}
-	return units.TextQuantity(toText(value)), nil
-}
-
-// objectQuantity is the magnitude of the {value, unit} form, which the reference reads as the
-// text of the value, so a float there is its shortest spelling rather than a refusal.
-func objectQuantity(value interface{}, kind string) (units.Quantity, error) {
-	if typed, ok := value.(float64); ok {
-		return units.TextQuantity(jsonvalue.FloatRepr(typed)), nil
-	}
-	return quantity(value, kind)
-}
-
 // tickReader reads one kind of measure from the wire, in every spelling a request may use.
-type tickReader struct {
-	kind  string
-	of    func(units.Quantity, string, units.Rounding) (*big.Int, error)
-	parse func(units.Quantity, string, units.Rounding) (*big.Int, error)
-}
+type tickReader = wiremeasure.Reader
 
 var (
-	lengthTicks = tickReader{"length", units.LengthTicksOf, units.ParseLengthTicks}
-	weightTicks = tickReader{"weight", units.WeightTicksOf, units.ParseWeightTicks}
+	lengthTicks = wiremeasure.Lengths
+	weightTicks = wiremeasure.Weights
 )
-
-// read is the reference's parse over a wire value, the {value, unit} object form included,
-// with the tick count unbounded so a rule can hold it to its ceiling.
-func (r tickReader) read(value interface{}, defaultUnit string) (*big.Int, error) {
-	if typed, ok := value.(map[string]interface{}); ok {
-		raw, present := typed["value"]
-		if !present {
-			return nil, errors.New("'value'")
-		}
-		magnitude, err := objectQuantity(raw, r.kind)
-		if err != nil {
-			return nil, err
-		}
-		unit := defaultUnit
-		if given, ok := typed["unit"]; ok {
-			unit = toText(given)
-		}
-		return r.of(magnitude, unit, units.Nearest)
-	}
-	magnitude, err := quantity(value, r.kind)
-	if err != nil {
-		return nil, err
-	}
-	return r.parse(magnitude, defaultUnit, units.Nearest)
-}
-
-// native is read as the int64 tick count a Length or a Weight holds.
-func (r tickReader) native(value interface{}, defaultUnit string) (int64, error) {
-	ticks, err := r.read(value, defaultUnit)
-	if err != nil {
-		return 0, err
-	}
-	if !ticks.IsInt64() {
-		return 0, fmt.Errorf("%s exceeds the 64-bit tick range", r.kind)
-	}
-	return ticks.Int64(), nil
-}
 
 // parseLength is the reference's Length.parse over a wire value, including the
 // {value, unit} object form.
 func parseLength(value interface{}, defaultUnit string) (units.Length, error) {
-	ticks, err := lengthTicks.native(value, defaultUnit)
+	ticks, err := lengthTicks.Native(value, defaultUnit)
 	if err != nil {
 		return units.Length{}, err
 	}
@@ -362,7 +268,7 @@ func parseLength(value interface{}, defaultUnit string) (units.Length, error) {
 }
 
 func parseWeight(value interface{}, defaultUnit string) (units.Weight, error) {
-	ticks, err := weightTicks.native(value, defaultUnit)
+	ticks, err := weightTicks.Native(value, defaultUnit)
 	if err != nil {
 		return units.Weight{}, err
 	}

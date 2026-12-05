@@ -38,7 +38,7 @@ func encode(packed *result.PackingResult, lengthUnit, weightUnit string, withAlt
 		score[index] = component
 	}
 	report := packed.Algorithm
-	return map[string]interface{}{
+	answer := map[string]interface{}{
 		"status": string(packed.Status), "feasibility": packed.Feasibility.ToMap(),
 		"termination": packed.Termination.ToMap(), "optimality": packed.Optimality.ToMap(),
 		"complete": packed.Complete(), "objective": packed.Objective,
@@ -55,6 +55,11 @@ func encode(packed *result.PackingResult, lengthUnit, weightUnit string, withAlt
 		"score": score, "containers": containers, "unpacked_items": unpacked,
 		"catalog_versions_used": []interface{}{}, "warnings": stringList(packed.Warnings), "alternatives": alternatives,
 	}
+	// Absent unless the request declared one, so every other request keeps its bytes.
+	if packed.Currency != nil {
+		answer["currency"] = *packed.Currency
+	}
+	return answer
 }
 
 func encodeContainer(packed *domain.PackedContainer, lengthUnit, weightUnit string) map[string]interface{} {
@@ -62,7 +67,8 @@ func encodeContainer(packed *domain.PackedContainer, lengthUnit, weightUnit stri
 	placements := make([]interface{}, 0, len(packed.Placements()))
 	for _, placement := range packed.Placements() {
 		encoded := map[string]interface{}{
-			"item_id": placement.Instance().ID(), "item_type": placement.Instance().Item().ID(),
+			"placement_id": placement.PlacementID(packed.ID()),
+			"item_id":      placement.Instance().ID(), "item_type": placement.Instance().Item().ID(),
 			"position": placement.Position().ToMap(lengthUnit), "dimensions": placement.Dimensions().ToMap(lengthUnit),
 			"orientation": string(placement.Rotation()), "support_ratio": fixed6(placement.SupportRatio()),
 			"top_load": placement.TopLoad().ToMap(weightUnit),
@@ -73,10 +79,16 @@ func encodeContainer(packed *domain.PackedContainer, lengthUnit, weightUnit stri
 		}
 		placements = append(placements, encoded)
 	}
+	// A pallet is reported as declared, its deck, not the frame it was solved in.
+	declared := container.DeclaredInner()
+	outer := &declared
+	if stated := container.OuterDimensions(); stated != nil {
+		outer = stated
+	}
 	out := map[string]interface{}{
 		"id": packed.ID(), "container_type": container.ID(),
-		"inner_dimensions": container.InnerDimensions().ToMap(lengthUnit),
-		"outer_dimensions": container.EffectiveOuterDimensions().ToMap(lengthUnit),
+		"inner_dimensions": declared.ToMap(lengthUnit),
+		"outer_dimensions": outer.ToMap(lengthUnit),
 		"payload_weight":   packed.PayloadWeight().ToMap(weightUnit), "gross_weight": packed.GrossWeight().ToMap(weightUnit),
 		"used_volume_ticks3": packed.UsedVolume().String(), "volume_utilization": fixed6(packed.Utilization()),
 		"centre_of_mass_offset_ppm": packed.CentreOfMassOffsetPPM(),

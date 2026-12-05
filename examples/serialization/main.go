@@ -128,7 +128,9 @@ func main() {
 	}
 
 	// A field the schema reserves but this engine has not implemented yet is refused by name,
-	// so a request written for a newer engine fails loudly instead of being half-honoured.
+	// so a request written for a newer engine fails loudly instead of being half-honoured. The
+	// list is the engine's own constant, empty while it is caught up; a combination of
+	// implemented fields that has no defined meaning is refused the same way.
 	var refused interface{} = "none"
 	if unsupported := serialization.CurrentlyUnsupported; !unsupported.Empty() {
 		refused = refusedByScope(unsupported)
@@ -137,6 +139,7 @@ func main() {
 
 	ahead := request()
 	ahead["containers"].([]interface{})[0].(object)["pallet_overhang_limit"] = object{"length": "50", "width": "50"}
+	ahead["containers"].([]interface{})[0].(object)["axles"] = []interface{}{object{"position": "0"}, object{"position": "100"}}
 	if _, err := serialization.Pack(ahead); err != nil {
 		fmt.Println("  sending one anyway:", truncate(err.Error(), 100))
 	}
@@ -159,7 +162,7 @@ func refusedByScope(unsupported serialization.UnsupportedFields) map[string][]st
 
 // wireOrder is the field order of a placement as the result contract tabulates it; JSON
 // objects have no order of their own, so a human-facing rendering picks one.
-var wireOrder = []string{"item_id", "item_type", "position", "dimensions", "orientation", "support_ratio", "top_load",
+var wireOrder = []string{"placement_id", "item_id", "item_type", "position", "dimensions", "orientation", "support_ratio", "top_load",
 	"x", "y", "z", "length", "width", "height", "ticks", "value", "unit"}
 
 func rank(key string) int {

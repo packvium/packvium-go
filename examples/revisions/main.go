@@ -65,7 +65,10 @@ func main() {
 	events := []interface{}{
 		object{"sequence": int64(1), "type": "placement_locked", "placement": object{
 			"item_type": "cube", "container_type": "tote", "container_instance": int64(1),
-			"position": position, "orientation": loaded["orientation"]}},
+			"position": position, "orientation": loaded["orientation"],
+			// Optional: the result's own id for this box. Quoting it ties the lock to exactly
+			// the placement the dock saw; an id that disagrees with the fields is refused.
+			"placement_id": loaded["placement_id"]}},
 		object{"sequence": int64(2), "type": "item_missing", "item_type": "slab", "quantity": int64(1)},
 	}
 	revision, err := revisions.DeriveRevision(root, approved, events)
@@ -119,6 +122,91 @@ func main() {
   An edited request no longer equals what its parent's request and its own events
   produce, and any later revision would stop naming it as a parent. An event that
   contradicts the request is refused by name rather than applied as a best guess.`)
+
+	section("5. A box cut to measure is already cut: the replan stocks it")
+	stockCutBox()
+}
+
+// A quarter of the box that ships is left for void fill. Cut tight to the two cubes the box
+// would be nearly full, so the machine cuts a larger one instead.
+const machineJSON = `{
+  "id": "machine", "quantity": 3, "cost_minor": 40, "tare_weight": "50",
+  "inner_dimensions": {"length": "610", "width": "610", "height": "610"},
+  "made_to_measure": {"minimum": {"length": "60", "width": "60", "height": "60"},
+                      "increment": {"length": "25", "width": "25", "height": "25"},
+                      "cost_per_square_metre_minor": 1000, "tare_per_square_metre": "500",
+                      "outer_allowance": {"length": "3", "width": "3", "height": "3"}},
+  "void_fill_reserve_ratio": 0.25
+}`
+
+// cutRequest is the example's request with two cubes and the machine as its only container,
+// with or without the void-fill reserve.
+func cutRequest(reserve bool) object {
+	request := decode(requestJSON).(object)
+	cube := request["items"].([]interface{})[0].(object)
+	cube["quantity"] = int64(2)
+	request["items"] = []interface{}{cube}
+	machine := decode(machineJSON).(object)
+	if !reserve {
+		delete(machine, "void_fill_reserve_ratio")
+	}
+	request["containers"] = []interface{}{machine}
+	return request
+}
+
+func cutSize(plan object) string {
+	sides := plan["containers"].([]interface{})[0].(object)["inner_dimensions"].(object)
+	spelled := make([]string, 0, 3)
+	for _, axis := range []string{"length", "width", "height"} {
+		spelled = append(spelled, sides[axis].(object)["value"].(string))
+	}
+	return strings.Join(spelled, " x ") + " mm"
+}
+
+func stockCutBox() {
+	fmt.Printf("  cut with no reserve:    %s\n", cutSize(solve(cutRequest(false))))
+	cut := cutRequest(true)
+	cutRoot, err := revisions.RootRevision(cut)
+	check(err)
+	cutPlan := solve(cut)
+	cutArtifact, err := artifacts.Build(cut, cutPlan, nil)
+	check(err)
+	box := cutPlan["containers"].([]interface{})[0].(object)
+	fmt.Printf("  cut with a 25%% reserve: %s, %v minor units\n", cutSize(cutPlan),
+		box["made_to_measure"].(object)["cost_minor"])
+
+	cube := box["placements"].([]interface{})[0].(object)
+	position := object{}
+	for _, axis := range []string{"x", "y", "z"} {
+		position[axis] = cube["position"].(object)[axis].(object)["value"]
+	}
+	lock := object{"sequence": int64(1), "type": "placement_locked", "placement": object{
+		"item_type": "cube", "container_type": "machine", "container_instance": int64(1),
+		"position": position, "orientation": cube["orientation"]}}
+	stocked, err := revisions.DeriveRevision(cutRoot, cutArtifact, []interface{}{lock})
+	check(err)
+	derived := stocked["request"].(object)
+	for _, raw := range derived["containers"].([]interface{}) {
+		container := raw.(object)
+		kind := fmt.Sprintf("stock, cost %v", container["cost_minor"])
+		if _, cutToMeasure := container["made_to_measure"]; cutToMeasure {
+			kind = "cut to measure"
+		}
+		fmt.Printf("  container %v: quantity %v, %s\n", container["id"], container["quantity"], kind)
+	}
+	fmt.Printf("  the cube is locked in:       %v\n",
+		derived["fixed_placements"].([]interface{})[0].(object)["container_type"])
+	chain := []interface{}{cutRoot, stocked}
+	fmt.Printf("  audit without the artifact:  %s\n", codes(revisions.VerifyRevisionChain(chain, nil)))
+	fmt.Printf("  audit with it:               %s\n",
+		codes(revisions.VerifyRevisionChain(chain, []interface{}{nil, cutArtifact})))
+	fmt.Println(`
+  A cube locked in a box the machine already cut cannot ask for a new cut: the box
+  exists. The derived request turns it into a stock container named
+  ` + "`<type>@<revision>#<instance>`" + `, at the size, price and tare the approved artifact
+  records, takes it from the machine's quantity, and fixes the cube inside it. New
+  boxes are still cut to measure. The size comes from the artifact, so the chain can
+  only be checked with it; without it the audit says ` + "`artifact_required`" + `.`)
 }
 
 func section(title string) {

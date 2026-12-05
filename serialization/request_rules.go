@@ -10,6 +10,8 @@ import (
 	"github.com/packvium/packvium-go/domain"
 	"github.com/packvium/packvium-go/internal/admission"
 	"github.com/packvium/packvium-go/internal/canonicaljson"
+	"github.com/packvium/packvium-go/internal/orientation"
+	"github.com/packvium/packvium-go/internal/pointshape"
 	"github.com/packvium/packvium-go/units"
 )
 
@@ -24,6 +26,13 @@ func checkRequest(request map[string]interface{}) error {
 	}
 	if err := checkOutput(request["output"]); err != nil {
 		return err
+	}
+	if err := optional(request, "currency", "", admission.CurrencyCode); err != nil {
+		return err
+	}
+	var currency *string
+	if code, ok := request["currency"].(string); ok {
+		currency = &code
 	}
 	if err := checkConfiguration(request["configuration"], unit); err != nil {
 		return err
@@ -45,7 +54,7 @@ func checkRequest(request map[string]interface{}) error {
 		return err
 	}
 	for index, raw := range containers {
-		if err := checkContainer(raw, domain.Pointer("containers", strconv.Itoa(index)), unit); err != nil {
+		if err := checkContainer(raw, domain.Pointer("containers", strconv.Itoa(index)), unit, currency); err != nil {
 			return err
 		}
 	}
@@ -234,7 +243,7 @@ func measureTicks(kind measureKind, value interface{}, field, unit string) (*big
 		}
 		return nil, kind.beyondExact(field)
 	}
-	ticks, err := kind.reader.read(value, unit)
+	ticks, err := kind.reader.Read(value, unit)
 	if err != nil {
 		if isNegative(err) {
 			return nil, refusal("negative_measure", field, "cannot be negative")
@@ -313,14 +322,12 @@ var accessDirections = []string{"+x", "-x", "+y", "-y", "+z", "-z"}
 // The schema's other closed vocabularies, each refused as not_allowed at its own pointer.
 var (
 	solverNames         = []string{"grid", "extreme_points", "homogeneous_blocks", "layer", "maximal_spaces", "exact_small"}
-	rotationCodes       = []string{"LWH", "LHW", "WLH", "WHL", "HLW", "HWL"}
 	groundContactRules  = []string{"free", "covered", "single", "multiple"}
 	shapeTypes          = []string{"rigid_cuboid", "convex_hull", "compressible"}
 	lengthUnitCodes     = units.LengthUnitCodes()
 	weightUnitCodes     = units.WeightUnitCodes()
 	lengthUnitCodeRule  = oneOf(lengthUnitCodes)
 	weightUnitCodeRule  = oneOf(weightUnitCodes)
-	rotationCodesRule   = eachOneOf(rotationCodes)
 	solverNamesRule     = eachOneOf(solverNames)
 	groundContactRule   = oneOf(groundContactRules)
 	shapeTypeRule       = oneOf(shapeTypes)
@@ -370,6 +377,10 @@ func checkUnits(raw interface{}) (string, error) {
 	}
 	block, err := objectAt(raw, "/units")
 	if err != nil {
+		return "", err
+	}
+	// {"length": "cm", "weight": "kg"} used to read every bare weight as grams.
+	if err := knownFields(block, "/units", []string{"length"}); err != nil {
 		return "", err
 	}
 	length := block["length"]
@@ -469,7 +480,7 @@ func checkItem(raw interface{}, where, unit string) error {
 	if _, err := dimensions(sides, where+"/dimensions", unit, true); err != nil {
 		return err
 	}
-	return checkFields(item, where, []fieldRule{
+	if err := checkFields(item, where, []fieldRule{
 		{"weight", measure(weightMeasure, weightUnit)}, {"max_top_load", measure(weightMeasure, weightUnit)},
 		{"nesting_height", measure(lengthMeasure, unit)},
 		{"nesting_height", func(value interface{}, field string) error { return nestingBelowHeight(value, field, sides, unit) }},
@@ -477,11 +488,47 @@ func checkItem(raw interface{}, where, unit string) error {
 		{"stop_index", atLeast(0)}, {"value", atLeast(0)},
 		{"max_compression_pressure_kpa", atLeast(0)}, {"minimum_support_ratio", ratio(&one)},
 		{"compression_ratio", ratio(nil)}, {"stacking_group", stackingGroupName},
-		{"accepts_stacking_groups", stackingGroupNames}, {"allowed_rotations", rotationCodesRule},
+		{"accepts_stacking_groups", stackingGroupNames},
+		{"allowed_rotations", func(value interface{}, field string) error { return allowedRotations(value, field, item) }},
 		{"ground_contact_rule", groundContactRule}, {"shape_type", shapeTypeRule},
 		// The fields the request schema types boolean, in schema order.
 		{"keep_upright", boolean}, {"stackable", boolean}, {"must_be_on_floor", boolean},
-	})
+	}); err != nil {
+		return err
+	}
+	return rotationAfterKeepUpright(item, where)
+}
+
+// allowedRotations holds each code to the item's vocabulary: all 24 for a hull, the six legacy
+// codes for anything else, where a signed code is a rule broken rather than an unknown word.
+// The shape is read as written, so a shape no engine knows is not a hull. O(len(raw)).
+func allowedRotations(raw interface{}, where string, item map[string]interface{}) error {
+	values, err := listAt(raw, where)
+	if err != nil {
+		return err
+	}
+	hull := item["shape_type"] == "convex_hull"
+	for index, value := range values {
+		if reason, detail := pointshape.OrientationRefusal(value, hull, ""); reason != "" {
+			return refusal(reason, where+domain.Pointer(strconv.Itoa(index)), detail)
+		}
+	}
+	return nil
+}
+
+// rotationAfterKeepUpright refuses a listed rotation set keep_upright leaves empty. O(r).
+func rotationAfterKeepUpright(item map[string]interface{}, where string) error {
+	listed, ok := item["allowed_rotations"].([]interface{})
+	if !ok {
+		return nil
+	}
+	upright := item["keep_upright"] == true
+	for _, code := range listed {
+		if text, _ := code.(string); !upright || orientation.IsUpright(text) {
+			return nil
+		}
+	}
+	return refusal("invalid_value", where+"/allowed_rotations", "must allow at least one rotation after keep_upright")
 }
 
 // boolean admits only JSON true and false: a truthiness reading would pack "no" as yes. O(1).
@@ -527,7 +574,7 @@ func stackingGroupNames(raw interface{}, where string) error {
 	return nil
 }
 
-func checkContainer(raw interface{}, where, unit string) error {
+func checkContainer(raw interface{}, where, unit string, currency *string) error {
 	container, err := objectAt(raw, where)
 	if err != nil {
 		return err
@@ -552,22 +599,55 @@ func checkContainer(raw interface{}, where, unit string) error {
 		{"max_stack_density", measure(weightMeasure, weightUnit)}, {"max_items", atLeast(1)},
 		{"cost_minor", atLeast(0)}, {"void_fill_reserve_ratio", ratio(&one)},
 		{"access_directions", accessDirectionRule},
-		{"tag_limits", checkTagLimits}, {"rate_table", checkRateTable},
+		{"tag_limits", checkTagLimits},
+		{"rate_table", func(value interface{}, field string) error { return checkRateTable(value, field, currency) }},
 		{"obstacles", func(value interface{}, field string) error { return checkObstacles(value, field, unit, room) }},
 		{"deformable_boundary", func(value interface{}, field string) error {
-			return checkDeformableBoundary(container, value, field, where)
+			return checkDeformableBoundary(container, value, field, where, unit, room)
 		}},
 		{"made_to_measure", func(value interface{}, field string) error {
 			return checkMadeToMeasure(container, value, field, where, unit)
 		}},
+		{"pallet_overhang_limit", func(value interface{}, field string) error {
+			return checkPalletOverhangLimit(value, field, unit, room)
+		}},
 	})
 }
 
-// bagExclusions are the container fields a flat bag refuses, in reporting order.
-var bagExclusions = []string{"obstacles", "axles", "access_directions", "max_stack_density",
-	"outer_dimensions", "void_fill_reserve_ratio", "made_to_measure"}
+// palletOverhangFields are the two axes pallet_overhang_limit requires, in checking order.
+var palletOverhangFields = []string{"length", "width"}
 
-func checkDeformableBoundary(container map[string]interface{}, raw interface{}, field, where string) error {
+// checkPalletOverhangLimit holds both axes, each a non-negative length, and a solving frame
+// inside the admission ceiling. O(1).
+func checkPalletOverhangLimit(raw interface{}, field, unit string, room [3]*big.Int) error {
+	limit, err := objectAt(raw, field)
+	if err != nil {
+		return err
+	}
+	if err := knownFields(limit, field, palletOverhangFields); err != nil {
+		return err
+	}
+	var overhang [2]*big.Int
+	for index, axis := range palletOverhangFields {
+		value, err := required(limit, axis, field)
+		if err != nil {
+			return err
+		}
+		if overhang[index], err = measureTicks(lengthMeasure, value, field+domain.Pointer(axis), unit); err != nil {
+			return err
+		}
+	}
+	return admission.PalletFrame(room, overhang[0], overhang[1], field)
+}
+
+// bagExclusions are the container fields a bag refuses, in reporting order.
+var bagExclusions = []string{"obstacles", "axles", "access_directions", "max_stack_density",
+	"outer_dimensions", "void_fill_reserve_ratio", "made_to_measure", "pallet_overhang_limit"}
+
+// checkDeformableBoundary reads the boundary object top to bottom (kind, unknown keys, the
+// gusset), then the container fields a bag refuses. O(1).
+func checkDeformableBoundary(container map[string]interface{}, raw interface{}, field, where, unit string,
+	room [3]*big.Int) error {
 	boundary, err := objectAt(raw, field)
 	if err != nil {
 		return err
@@ -579,13 +659,43 @@ func checkDeformableBoundary(container map[string]interface{}, raw interface{}, 
 	if err := oneOf(domain.DeformableBoundaryKinds)(kind, field+domain.Pointer("kind")); err != nil {
 		return err
 	}
-	if err := knownFields(boundary, field, []string{"kind"}); err != nil {
+	gusseted := kind == domain.GussetedBag
+	known := []string{"kind"}
+	if gusseted {
+		known = append(known, "side_gusset_depth")
+	}
+	if err := knownFields(boundary, field, known); err != nil {
 		return err
+	}
+	if gusseted {
+		depth, err := required(boundary, "side_gusset_depth", field)
+		if err != nil {
+			return err
+		}
+		if err := checkSideGussetDepth(depth, field+"/side_gusset_depth", unit, room); err != nil {
+			return err
+		}
 	}
 	for _, name := range bagExclusions {
 		if setBesideABag(name, container[name]) {
 			return refusal("not_allowed", where+domain.Pointer(name), "cannot be combined with deformable_boundary")
 		}
+	}
+	return nil
+}
+
+// checkSideGussetDepth holds a gusset to a length, positive once read in ticks, and no deeper
+// than the bag's inner width. O(1).
+func checkSideGussetDepth(value interface{}, field, unit string, room [3]*big.Int) error {
+	depth, err := measureTicks(lengthMeasure, value, field, unit)
+	if err != nil {
+		return err
+	}
+	if depth.Sign() == 0 {
+		return refusal("invalid_value", field, "must be positive")
+	}
+	if depth.Cmp(room[1]) > 0 {
+		return refusal("invalid_value", field, "exceeds inner_dimensions width")
 	}
 	return nil
 }
@@ -754,7 +864,7 @@ func checkTagLimits(raw interface{}, where string) error {
 	return nil
 }
 
-func checkRateTable(raw interface{}, where string) error {
+func checkRateTable(raw interface{}, where string, currency *string) error {
 	table, err := objectAt(raw, where)
 	if err != nil {
 		return err
@@ -779,6 +889,9 @@ func checkRateTable(raw interface{}, where string) error {
 	}
 	return checkFields(table, where, []fieldRule{
 		{"minimum_charge_minor", atLeast(0)}, {"fuel_surcharge_permille", atLeast(0)},
+		{"currency", func(value interface{}, field string) error {
+			return admission.RateTableCurrency(value, field, currency)
+		}},
 	})
 }
 
@@ -888,7 +1001,7 @@ func weightOf(record map[string]interface{}, name string) *big.Int {
 	if value == nil {
 		return new(big.Int)
 	}
-	ticks, _ := weightTicks.read(value, weightUnit)
+	ticks, _ := weightTicks.Read(value, weightUnit)
 	return ticks
 }
 

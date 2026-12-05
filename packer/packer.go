@@ -55,13 +55,27 @@ func (p *Packer) Pack(items []*domain.Item, containers []*domain.Container) (*re
 // a *domain.InvalidRequestError whose Code is "invalid_fixed_placement".
 func (p *Packer) PackWithFixedPlacements(items []*domain.Item, containers []*domain.Container,
 	fixed []domain.FixedPlacement) (packed *result.PackingResult, err error) {
+	return p.PackWithCurrency(items, containers, fixed, nil)
+}
+
+// PackWithCurrency is PackWithFixedPlacements for a request declaring its ISO 4217 currency,
+// nil for none. The code is echoed by the result and every alternative and never scored; a
+// rate table stating another one is refused.
+func (p *Packer) PackWithCurrency(items []*domain.Item, containers []*domain.Container,
+	fixed []domain.FixedPlacement, currency *string) (packed *result.PackingResult, err error) {
 	defer algorithm.RecoverRefusal(&err)
 	// The JSON path's rules, with its reason and field: a request built from objects is refused
 	// exactly where the same request as JSON would be.
-	if err := checkObjects(p.cfg, items, containers, fixed); err != nil {
+	if err := checkObjects(p.cfg, items, containers, fixed, currency); err != nil {
 		return nil, err
 	}
-	request, err := domain.NewPackingRequest(items, containers)
+	return p.packChecked(items, containers, fixed, currency)
+}
+
+// packChecked is PackWithCurrency once the request's rules have passed.
+func (p *Packer) packChecked(items []*domain.Item, containers []*domain.Container,
+	fixed []domain.FixedPlacement, currency *string) (*result.PackingResult, error) {
+	request, err := domain.NewPackingRequest(items, solvingFrames(containers))
 	if err != nil {
 		return nil, err
 	}
@@ -118,10 +132,21 @@ func (p *Packer) PackWithFixedPlacements(items []*domain.Item, containers []*dom
 			break
 		}
 		if algorithm.UnpriceableContainer(one.Containers, p.cfg) == nil {
-			alternatives = append(alternatives, one)
+			alternatives = append(alternatives, one.WithCurrency(currency))
 		}
 	}
-	return best.WithAlternatives(alternatives), nil
+	return best.WithCurrency(currency).WithAlternatives(alternatives), nil
+}
+
+// solvingFrames is every container as the solvers pack it: a pallet with an overhang limit
+// becomes its widened frame carrying its deck, so no solver, bound or validator needs to know
+// the limit exists. O(c).
+func solvingFrames(containers []*domain.Container) []*domain.Container {
+	frames := make([]*domain.Container, len(containers))
+	for index, container := range containers {
+		frames[index] = container.SolvingFrame()
+	}
+	return frames
 }
 
 // sortResults ranks valid answers first, then by score, then by start id, ties stable.

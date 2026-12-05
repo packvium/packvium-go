@@ -202,10 +202,13 @@ func pin(request, result, plan object, canonical string) locks.PlacementLock {
 	check(err)
 	lock := pinned[0]
 	fmt.Printf("  locked: %s %s at %s\n", lock.ItemType(), lock.Orientation(), position(lock))
+	identifier, _ := lock.PlacementID()
+	fmt.Printf("  by id:  %s\n", identifier)
 	paragraph(
 		"  The lock is read out of the plan's own placement reference. That is the only",
 		"  reason the two can be trusted to mean the same box: there is no second address",
-		"  format to drift.",
+		"  format to drift. It is checked by `placement_id` alone, so a re-solve that opens",
+		"  the same containers in another order still finds it.",
 		"")
 
 	resolved, err := locks.ResolveWithLocks(request, pinned, nil)

@@ -23,6 +23,7 @@ import (
 	"github.com/packvium/packvium-go/explain"
 	"github.com/packvium/packvium-go/packer"
 	"github.com/packvium/packvium-go/result"
+	"github.com/packvium/packvium-go/serialization"
 	"github.com/packvium/packvium-go/units"
 )
 
@@ -116,6 +117,57 @@ func main() {
 		grouped = append(grouped, member)
 	}
 	compare("group -- one member cannot be placed, so none of them is", items(loose...), items(grouped...), shelf)
+
+	overhang()
+}
+
+// overhang shows a load past the deck. A pallet is not a box: goods may stand a little past
+// its deck edge, and logistics practice allows a stated amount. PalletOverhangLimit says how
+// much -- the length at each end and the width at each side. The crate below is 50 mm longer
+// and 50 mm wider than the euro pallet's deck, so without a limit it fits nowhere; with 50 mm
+// allowed it overhangs 25 mm all round.
+//
+// Only the deck bears weight, so the crate's support_ratio is the share of its base on the
+// deck, and a minimum support ratio still applies to it. Coordinates are measured from the
+// corner of the overhang zone, so the deck starts at (50, 50) here, and the packed pallet
+// reports achieved_dimensions -- the deck grown by the overhang actually used -- beside its
+// declared ones. A load the deck holds is never overhung.
+func overhang() {
+	fmt.Println("\npallet_overhang_limit")
+	oversized := items(spec("crate", dims("1250", "850", "400"), "10 kg", 1))
+	allowance := domain.NewOverhangLimit(length("50"), length("50"))
+	for _, choice := range []struct {
+		label string
+		limit *domain.OverhangLimit
+	}{{"no limit", nil}, {"50 mm each way", &allowance}} {
+		pallet := container(domain.ContainerSpec{ID: "euro", InnerDimensions: dims("1200", "800", "1000"),
+			MaxPayload: payload("1000 kg"), PalletOverhangLimit: choice.limit})
+		options := config.Default(config.Balanced)
+		options.TimeLimitMS, options.MinimumSupportRatio = safetyFuseMS, 0.75
+		cfg, err := config.New(options)
+		check(err)
+		outcome, err := packer.New(cfg, algorithm.NoExtensions()).Pack(oversized, []*domain.Container{pallet})
+		check(err)
+		fmt.Printf("  %-16s %d pallet(s), %d refused\n", choice.label+":", len(outcome.Containers), len(outcome.Unpacked))
+		encoded := serialization.EncodeResult(outcome, "mm", "g")
+		for _, raw := range encoded["containers"].([]interface{}) {
+			packed := raw.(map[string]interface{})
+			achieved := packed["achieved_dimensions"].(map[string]interface{})
+			placement := packed["placements"].([]interface{})[0].(map[string]interface{})
+			position := placement["position"].(map[string]interface{})
+			fmt.Printf("      achieved %s x %s mm, crate at (%s, %s), support_ratio %s\n", valueOf(achieved["length"]),
+				valueOf(achieved["width"]), valueOf(position["x"]), valueOf(position["y"]), placement["support_ratio"])
+		}
+	}
+}
+
+// valueOf is a measure's value as the result spells it.
+func valueOf(measure interface{}) interface{} { return measure.(map[string]interface{})["value"] }
+
+func length(text string) units.Length {
+	value, err := units.ParseLength(units.TextQuantity(text), "mm", units.Nearest)
+	check(err)
+	return value
 }
 
 // compare packs the same scene without and with one rule.

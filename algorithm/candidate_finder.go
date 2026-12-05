@@ -384,11 +384,13 @@ func (s *scan) visit(point domain.Point, forms []form) {
 	}
 }
 
-// girthAdmits is the flat-bag rule over the running extents grown by the candidate:
-// O(1), and the extents only grow, so no admitted verdict flips.
+// girthAdmits is the bag rule over the running extents grown by the candidate, the width sum
+// widened by a gusseted bag's side gusset: O(1), and the extents only grow, so no admitted
+// verdict flips.
 func (s *scan) girthAdmits(inner domain.Dimensions, x2, y2, z2 int64) bool {
 	state := s.state
-	return domain.GirthAdmits(inner, ints.Max(x2, state.MaxX), ints.Max(y2, state.MaxY), ints.Max(z2, state.MaxZ))
+	return domain.GirthAdmitsWithGusset(inner, ints.Max(x2, state.MaxX), ints.Max(y2, state.MaxY),
+		ints.Max(z2, state.MaxZ), state.Container.SideGussetTicks())
 }
 
 func (s *scan) placementAt(position, point domain.Point, candidateForm *form) domain.Placement {
@@ -558,13 +560,13 @@ func (s *scan) result() []Candidate {
 	return nil
 }
 
-// SupportRatio is the reported support fraction, from resting contact with other placements
-// only.
+// SupportRatio is the reported support fraction, from resting contact with other placements,
+// or for a floor placement on a pallet frame with the deck.
 func SupportRatio(state *ContainerState, item domain.ItemInstance, candidate Candidate) float64 {
-	if candidate.Point.Z() == 0 {
-		return 1.0
-	}
 	box := domain.NewBox(candidate.Point, candidate.EnvelopeDimensions)
+	if candidate.Point.Z() == 0 {
+		return domain.FloorSupportRatio(state.Container.Deck(), box)
+	}
 	support := constraint.CandidateView(state.Placements, item, box)
 	return support.ExactSupportingArea().Ratio(candidate.EnvelopeDimensions.ExactBaseArea())
 }

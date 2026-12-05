@@ -8,18 +8,24 @@ import (
 	"github.com/packvium/packvium-go/domain"
 	"github.com/packvium/packvium-go/internal/admission"
 	"github.com/packvium/packvium-go/internal/canonicaljson"
+	"github.com/packvium/packvium-go/internal/ints"
 	"github.com/packvium/packvium-go/internal/pointshape"
 )
 
 // checkObjects applies the request schema's rules to a request built from objects, in the
-// JSON rules' order: configuration, each item, item ids, each container, container ids, the
-// total weight, fixed placements. The constructors already refuse most of the same values but cannot know where
+// JSON rules' order: currency, configuration, each item, item ids, each container, container
+// ids, routed items beside a pallet with an overhang limit, the total weight, fixed placements. The constructors already refuse most of the same values but cannot know where
 // in a request they will sit; this names the reason and the RFC 6901 field the JSON path
 // would. Only rules the JSON path also applies are checked, so a decoded request, which passed
 // them already, is never refused here. Unordered sets (accepted stacking groups, tag limits)
 // are walked in code point order. O(size of the request).
 func checkObjects(cfg *config.PackingConfig, items []*domain.Item, containers []*domain.Container,
-	fixed []domain.FixedPlacement) error {
+	fixed []domain.FixedPlacement, currency *string) error {
+	if currency != nil {
+		if err := admission.CurrencyCode(*currency, "/currency"); err != nil {
+			return err
+		}
+	}
 	if err := checkConfiguration(cfg); err != nil {
 		return err
 	}
@@ -32,18 +38,27 @@ func checkObjects(cfg *config.PackingConfig, items []*domain.Item, containers []
 		return err
 	}
 	for index, container := range containers {
-		if err := checkContainer(container, domain.Pointer("containers", strconv.Itoa(index))); err != nil {
+		if err := checkContainer(container, domain.Pointer("containers", strconv.Itoa(index)), currency); err != nil {
 			return err
 		}
 	}
 	if err := requireUniqueIDs(requestContainerIDs(containers), "containers"); err != nil {
 		return err
 	}
+	if err := checkRoutesBesidePallets(items, containers); err != nil {
+		return err
+	}
 	if err := checkTotalWeight(items, containers); err != nil {
 		return err
 	}
+	hulls := map[string]bool{}
+	for _, item := range items {
+		if item.ShapeType() == domain.ConvexHull {
+			hulls[item.ID()] = true
+		}
+	}
 	for index, placement := range fixed {
-		if err := checkFixedPlacement(placement, index); err != nil {
+		if err := checkFixedPlacement(placement, index, hulls); err != nil {
 			return err
 		}
 	}
@@ -146,7 +161,26 @@ func checkItem(item *domain.Item, where string) error {
 	return nil
 }
 
-func checkContainer(container *domain.Container, where string) error {
+// checkRoutesBesidePallets refuses a routed item beside a pallet that allows overhang: the
+// JSON path refuses it as an unsupported combination, this one at the first routed item.
+func checkRoutesBesidePallets(items []*domain.Item, containers []*domain.Container) error {
+	pallets := false
+	for _, container := range containers {
+		pallets = pallets || container.PalletOverhangLimit() != nil
+	}
+	if !pallets {
+		return nil
+	}
+	for index, item := range items {
+		if item.StopIndex() != nil {
+			return domain.NewInvalidRequestError("not_allowed", domain.Pointer("items", strconv.Itoa(index), "stop_index"),
+				"cannot be combined with pallet_overhang_limit")
+		}
+	}
+	return nil
+}
+
+func checkContainer(container *domain.Container, where string, currency *string) error {
 	if err := checkIntegers([]boundedInteger{{container.Quantity(), "quantity", 1}}, where); err != nil {
 		return err
 	}
@@ -174,7 +208,7 @@ func checkContainer(container *domain.Container, where string) error {
 		}
 	}
 	if table := container.RateTable(); table != nil {
-		if err := checkRateTable(table, where+"/rate_table"); err != nil {
+		if err := checkRateTable(table, where+"/rate_table", currency); err != nil {
 			return err
 		}
 	}
@@ -184,12 +218,34 @@ func checkContainer(container *domain.Container, where string) error {
 		}
 	}
 	if machine := container.MadeToMeasure(); machine != nil {
-		return checkMadeToMeasure(container, machine, where)
+		if err := checkMadeToMeasure(container, machine, where); err != nil {
+			return err
+		}
 	}
-	return nil
+	return checkPalletOverhang(container, where)
 }
 
-func checkRateTable(table *domain.RateTable, where string) error {
+// checkPalletOverhang holds both overhang axes to the length ceiling and the widened frame to
+// the box ceiling. O(1).
+func checkPalletOverhang(container *domain.Container, where string) error {
+	limit := container.PalletOverhangLimit()
+	if limit == nil {
+		return nil
+	}
+	field := where + "/pallet_overhang_limit"
+	overhangX, overhangY := big.NewInt(limit.Length().Ticks()), big.NewInt(limit.Width().Ticks())
+	if err := admission.Length(overhangX, field+"/length"); err != nil {
+		return err
+	}
+	if err := admission.Length(overhangY, field+"/width"); err != nil {
+		return err
+	}
+	inner := domain.Triple(container.InnerDimensions())
+	return admission.PalletFrame([3]*big.Int{big.NewInt(inner[0]), big.NewInt(inner[1]), big.NewInt(inner[2])},
+		overhangX, overhangY, field)
+}
+
+func checkRateTable(table *domain.RateTable, where string, currency *string) error {
 	for _, list := range []struct {
 		name    string
 		values  []int64
@@ -202,16 +258,22 @@ func checkRateTable(table *domain.RateTable, where string) error {
 		}
 	}
 	minimum, fuel := table.MinimumChargeMinor(), table.FuelSurchargePermille()
-	return checkIntegers([]boundedInteger{{&minimum, "minimum_charge_minor", 0}, {&fuel, "fuel_surcharge_permille", 0}},
-		where)
+	if err := checkIntegers([]boundedInteger{{&minimum, "minimum_charge_minor", 0}, {&fuel, "fuel_surcharge_permille", 0}},
+		where); err != nil {
+		return err
+	}
+	if code := table.Currency(); code != nil {
+		return admission.RateTableCurrency(*code, where+"/currency", currency)
+	}
+	return nil
 }
 
 // checkFlatBag names the first field a bag cannot carry, in the JSON rules' order. The
 // constructor refuses all but the made-to-measure machine already, without a field.
 func checkFlatBag(container *domain.Container, where string) error {
-	if container.DeformableBoundary() != domain.FlatBag {
+	if kind := container.DeformableBoundary(); kind != domain.FlatBag && kind != domain.GussetedBag {
 		return domain.NewInvalidRequestError("not_allowed", where+"/deformable_boundary/kind",
-			"must be one of "+canonicaljson.Spelling([]interface{}{domain.FlatBag}))
+			"must be one of "+canonicaljson.Spelling([]interface{}{domain.FlatBag, domain.GussetedBag}))
 	}
 	beside := []struct {
 		name    string
@@ -223,6 +285,7 @@ func checkFlatBag(container *domain.Container, where string) error {
 		{"outer_dimensions", container.OuterDimensions() != nil},
 		{"void_fill_reserve_ratio", container.VoidFillReserveRatio() > 0},
 		{"made_to_measure", container.MadeToMeasure() != nil},
+		{"pallet_overhang_limit", container.PalletOverhangLimit() != nil},
 	}
 	for _, field := range beside {
 		if field.present {
@@ -262,7 +325,7 @@ func checkMadeToMeasure(container *domain.Container, machine *domain.MadeToMeasu
 
 // checkFixedPlacement holds the fixed-placement shape rules an object can break, in their
 // order and with their refusal; whether the set can hold is admitFixedPlacements' to say.
-func checkFixedPlacement(placement domain.FixedPlacement, index int) error {
+func checkFixedPlacement(placement domain.FixedPlacement, index int, hulls map[string]bool) error {
 	where := "fixed_placements[" + strconv.Itoa(index) + "]"
 	field := domain.Pointer("fixed_placements", strconv.Itoa(index))
 	for _, name := range []struct{ json, value string }{
@@ -272,13 +335,40 @@ func checkFixedPlacement(placement domain.FixedPlacement, index int) error {
 			return domain.NewFixedPlacementError("malformed", field+"/"+name.json, where+"."+name.json+" is a non-empty string")
 		}
 	}
-	if !pointshape.IsOrientation(string(placement.Rotation())) {
+	if placement.Rotation().TableIndex() < 0 {
 		return domain.NewFixedPlacementError("malformed", field+"/orientation",
 			where+".orientation "+pointshape.OrientationRule())
+	}
+	reason, detail := pointshape.OrientationRefusal(string(placement.Rotation()), hulls[placement.ItemID()],
+		where+".orientation")
+	if reason != "" {
+		if reason == "not_allowed" {
+			reason = "malformed"
+		}
+		return domain.NewFixedPlacementError(reason, field+"/orientation", detail)
 	}
 	if placement.ContainerInstance() < 1 || placement.ContainerInstance() > canonicaljson.MaxExactMagnitude {
 		return domain.NewFixedPlacementError("malformed", field+"/container_instance",
 			where+".container_instance counts from 1")
+	}
+	return checkStatedPlacementID(placement, where, field)
+}
+
+// checkStatedPlacementID holds a stated placement_id to the id the placement's result
+// placement carries; a coordinate past 2^53 - 1 lies outside every container and is
+// admission's to refuse. O(1).
+func checkStatedPlacementID(placement domain.FixedPlacement, where, field string) error {
+	stated := placement.PlacementID()
+	if stated == nil {
+		return nil
+	}
+	position := placement.Position()
+	if ints.Max(position.X(), position.Y(), position.Z()) > canonicaljson.MaxExactMagnitude {
+		return nil
+	}
+	if expected := placement.DerivedPlacementID(); *stated != expected {
+		return domain.NewFixedPlacementError("invalid_value", field+"/placement_id",
+			where+".placement_id must be "+canonicaljson.Spelling(expected))
 	}
 	return nil
 }

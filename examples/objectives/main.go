@@ -16,6 +16,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -49,6 +50,18 @@ func main() {
 		fmt.Println("landed_cost*     ", "refused:", err)
 	}
 
+	// A price means nothing without its currency, so a rate card may say which one it is in,
+	// and the request must then say the same: the result echoes it as currency. The engine
+	// never converts and never ranks by it -- it refuses a card priced in another currency
+	// rather than add euros to dollars.
+	inEuros := container("roomy", "400", 0, rateTable([]int64{6_000, 20_000}, []int64{900, 1_500}).WithCurrency("EUR"), nil)
+	quoted := solveIn(byWeight("lowest_landed_cost"), widgets, []*domain.Container{inEuros}, "EUR")
+	fmt.Println("landed_cost EUR  ", quoted.Score[1], *quoted.Currency)
+	var refusal *domain.InvalidRequestError
+	if _, err := packIn(byWeight("lowest_landed_cost"), widgets, []*domain.Container{inEuros}, "USD"); errors.As(err, &refusal) {
+		fmt.Println("landed_cost USD  ", "refused:", refusal.Reason, refusal.Field)
+	}
+
 	fmt.Println("open_dimension   ", describe(solve(options("open_dimension_height"), widgets, both)))
 
 	one := int64(1)
@@ -66,6 +79,32 @@ func main() {
 		left = append(left, unpacked.Instance.Item().ID())
 	}
 	fmt.Println("maximum_value    ", "packed:", list(kept), "left behind:", list(left))
+
+	// Every objective above except the two weight-priced ones states a lower bound on its
+	// score: no packing that obeys the request can score below it. Here the bound equals the
+	// score, so no packing could leave less value behind. The status stays best_found rather
+	// than optimal only because two items were left out; a result short of its bound carries
+	// the gap instead (gap_key, absolute_gap, relative_gap).
+	bound, _ := outcome.Optimality.Attribute("lower_bound")
+	fmt.Println("maximum_value    ", outcome.Optimality.Code(), "bound:", integers(bound.([]interface{})),
+		"score:", integers(outcome.Score))
+}
+
+// integers spells a list of integers in the bracketed, comma-separated notation every
+// Packvium language's output shares.
+func integers(values interface{}) string {
+	var spelled []string
+	switch list := values.(type) {
+	case []int64:
+		for _, value := range list {
+			spelled = append(spelled, fmt.Sprint(value))
+		}
+	case []interface{}:
+		for _, value := range list {
+			spelled = append(spelled, fmt.Sprint(value))
+		}
+	}
+	return "[" + strings.Join(spelled, ", ") + "]"
 }
 
 // An example must not change answer merely because the host was busy. These solves need a
@@ -95,6 +134,19 @@ func pack(options config.Options, items []*domain.Item, containers []*domain.Con
 	cfg, err := config.New(options)
 	check(err)
 	return packer.New(cfg, algorithm.NoExtensions()).Pack(items, containers)
+}
+
+// packIn is pack for a request declaring its currency.
+func packIn(options config.Options, items []*domain.Item, containers []*domain.Container, currency string) (*result.PackingResult, error) {
+	cfg, err := config.New(options)
+	check(err)
+	return packer.New(cfg, algorithm.NoExtensions()).PackWithCurrency(items, containers, nil, &currency)
+}
+
+func solveIn(options config.Options, items []*domain.Item, containers []*domain.Container, currency string) *result.PackingResult {
+	outcome, err := packIn(options, items, containers, currency)
+	check(err)
+	return outcome
 }
 
 func solve(options config.Options, items []*domain.Item, containers []*domain.Container) *result.PackingResult {

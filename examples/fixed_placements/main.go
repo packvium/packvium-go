@@ -137,6 +137,61 @@ func main() {
 	fmt.Println("\n  Nothing is solved when the starting point is impossible: a plan built on a\n" +
 		"  collision or an overweight trailer would be wrong before the first pallet moved.\n" +
 		"  `cannot_hold` names the fixed set as a whole; the detail says what is wrong.")
+
+	section("4. A store pallet is loaded, and the next plan quotes it by its id")
+	quoteLoaded()
+}
+
+// quoteLoaded fixes a pallet the first plan loaded by quoting the result's own fields and its
+// placement_id, then quotes an id that names another orientation.
+func quoteLoaded() {
+	firstPlan, err := solve(nil)
+	check(err)
+	loaded := firstLoaded(firstPlan)
+	loadedID := loaded["placement_id"].(string)
+	fmt.Printf("  placement_id: %s\n", loadedID)
+	quote := func(placementID string) func(object) {
+		return func(r object) {
+			position := object{}
+			for _, axis := range []string{"x", "y", "z"} {
+				position[axis] = loaded["position"].(object)[axis].(object)["value"]
+			}
+			entry := object{"item_type": loaded["item_type"], "container_type": "trailer", "position": position,
+				"orientation": loaded["orientation"], "placement_id": placementID}
+			r["fixed_placements"] = append(r["fixed_placements"].([]interface{}), entry)
+		}
+	}
+	replanned, err := solve(quote(loadedID))
+	check(err)
+	kept := false
+	for _, entry := range replanned["containers"].([]interface{})[0].(object)["placements"].([]interface{}) {
+		placement := entry.(object)
+		if placement["fixed"] == true && placement["placement_id"] == loadedID {
+			kept = true
+		}
+	}
+	fmt.Printf("  the replan keeps it: %t\n", kept)
+	_, err = solve(quote(strings.Replace(loadedID, loaded["orientation"].(string), "LWH", -1)))
+	var refusal *domain.InvalidRequestError
+	if errors.As(err, &refusal) && refusal.IsFixedPlacementError() {
+		fmt.Printf("  an id that names another orientation: %s, %s\n", refusal.Reason, refusal.Field)
+	}
+	fmt.Println(`
+  Every placement carries ` + "`placement_id`" + `, the canonical JSON of its container id,
+  position in ticks, item type and orientation, so it is unique within a result and
+  any engine computes the same one. A fixed placement may quote it; it must then
+  name exactly the box the other fields describe, so a copy-paste slip is refused
+  rather than packed around.`)
+}
+
+func firstLoaded(result object) object {
+	for _, entry := range result["containers"].([]interface{})[0].(object)["placements"].([]interface{}) {
+		if placement := entry.(object); placement["fixed"] != true {
+			return placement
+		}
+	}
+	log.Fatal("the first plan loaded nothing")
+	return nil
 }
 
 func check(err error) {

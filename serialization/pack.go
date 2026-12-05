@@ -60,8 +60,8 @@ func PackDecodedWithExtensions(request *DecodedRequest, extensions *algorithm.Ex
 	if err != nil {
 		return nil, asRequestError(err)
 	}
-	return packer.New(request.Config, withPolicy(rules, extensions)).PackWithFixedPlacements(request.Items,
-		request.Containers, request.FixedPlacements)
+	return packer.New(request.Config, withPolicy(rules, extensions)).PackWithCurrency(request.Items,
+		request.Containers, request.FixedPlacements, request.Currency)
 }
 
 // compiledPolicy is the rule set Decode compiled, or the request's policy compiled now when

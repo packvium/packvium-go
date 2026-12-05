@@ -115,6 +115,10 @@ func (p *PackedContainer) ExpandPlacements() []Placement {
 // a flat bag's conformed package, or a made-to-measure box's extent before it is
 // rounded onto the machine grid. Nil for any other container. O(p).
 func (p *PackedContainer) AchievedDimensions() *Dimensions {
+	if deck := p.container.Deck(); deck != nil {
+		achieved := palletAchieved(*deck, envelopeBoxes(p.placements))
+		return &achieved
+	}
 	if !p.container.IsFlatBag() && p.container.MadeToMeasure() == nil {
 		return nil
 	}
@@ -123,9 +127,12 @@ func (p *PackedContainer) AchievedDimensions() *Dimensions {
 	return &achieved
 }
 
-// BilledDimensions is what a carrier measures: a bag's achieved package, else the declared
-// outer size.
+// BilledDimensions is what a carrier measures: a bag's achieved package, a pallet's footprint
+// grown by its overhang, else the declared outer size.
 func (p *PackedContainer) BilledDimensions() Dimensions {
+	if deck := p.container.Deck(); deck != nil {
+		return PalletBilledDimensions(p.container, *deck, envelopeBoxes(p.placements))
+	}
 	if achieved := p.AchievedDimensions(); achieved != nil && p.container.IsFlatBag() {
 		return *achieved
 	}
@@ -143,4 +150,12 @@ func (p *PackedContainer) AsItem(id string, keepUpright bool, maxTopLoad *units.
 	spec.MaxTopLoad = maxTopLoad
 	spec.Metadata = map[string]interface{}{"source_packed_container": p.ID()}
 	return NewItem(spec)
+}
+
+func envelopeBoxes(placements []Placement) []Box {
+	boxes := make([]Box, len(placements))
+	for index, placement := range placements {
+		boxes[index] = placement.EnvelopeBox()
+	}
+	return boxes
 }

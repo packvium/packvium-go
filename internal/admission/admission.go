@@ -75,3 +75,55 @@ func TotalWeight(items, heaviestTare *big.Int) error {
 	}
 	return nil
 }
+
+// PalletFrame holds the widened frame a pallet with an overhang limit is packed in to the same
+// ceiling as any box: each side, then what they enclose. The sides are exact, so a frame
+// past the 64-bit range is refused, never wrapped. O(1).
+func PalletFrame(inner [3]*big.Int, overhangX, overhangY *big.Int, where string) error {
+	frame := [3]*big.Int{
+		new(big.Int).Add(inner[0], new(big.Int).Lsh(overhangX, 1)),
+		new(big.Int).Add(inner[1], new(big.Int).Lsh(overhangY, 1)),
+		inner[2],
+	}
+	for axis, side := range sides {
+		if err := Length(frame[axis], where+domain.Pointer(side)); err != nil {
+			return err
+		}
+	}
+	return Enclosure(frame, where)
+}
+
+// CurrencyCode holds a currency to the ISO 4217 shape, three ASCII capitals, with no code
+// list: the engines never convert, so a code they do not know is still one they can echo.
+// O(1).
+func CurrencyCode(value interface{}, field string) error {
+	code, ok := value.(string)
+	if !ok {
+		return domain.NewInvalidRequestError("wrong_type", field, "must be a string")
+	}
+	valid := len(code) == 3
+	for index := 0; valid && index < len(code); index++ {
+		valid = code[index] >= 'A' && code[index] <= 'Z'
+	}
+	if !valid {
+		return domain.NewInvalidRequestError("invalid_value", field, "must be three capital letters (ISO 4217)")
+	}
+	return nil
+}
+
+// RateTableCurrency holds a rate table's currency to the request's: a table priced in
+// another one would be ranked as though its minor units were the request's. O(1).
+func RateTableCurrency(value interface{}, field string, currency *string) error {
+	if err := CurrencyCode(value, field); err != nil {
+		return err
+	}
+	if currency == nil {
+		return domain.NewInvalidRequestError("missing_field", "/currency",
+			"is required when a rate_table declares a currency")
+	}
+	if value.(string) != *currency {
+		return domain.NewInvalidRequestError("not_allowed", field,
+			"must equal the request currency "+canonicaljson.Spelling(*currency))
+	}
+	return nil
+}

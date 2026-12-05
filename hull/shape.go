@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/packvium/packvium-go/internal/ints"
+	"github.com/packvium/packvium-go/internal/orientation"
 	"github.com/packvium/packvium-go/internal/wide"
 )
 
@@ -160,40 +161,20 @@ func Collide(left *Shape, leftOrigin Vertex, right *Shape, rightOrigin Vertex) b
 	return true
 }
 
-// sourceAxes says which local axis each container axis takes its extent from, per rotation.
-var sourceAxes = map[string][3]int{
-	"LWH": {0, 1, 2}, "LHW": {0, 2, 1},
-	"WLH": {1, 0, 2}, "WHL": {1, 2, 0},
-	"HLW": {2, 0, 1}, "HWL": {2, 1, 0},
-}
-
-func permutationIsOdd(axes [3]int) bool {
-	inversions := 0
-	for first := 0; first < 3; first++ {
-		for second := first + 1; second < 3; second++ {
-			if axes[first] > axes[second] {
-				inversions++
-			}
-		}
-	}
-	return inversions%2 == 1
-}
-
-// Rotate reorients a hull the way a box's dimensions are rotated. An odd permutation flips
-// one axis so every rotation is proper and never a mirror image. The result is translated
-// so its bounding box starts at the origin.
+// Rotate reorients a hull by one of the 24 proper rotations: v'[i] = s[i] * v[src[i]] with the
+// code's source axes and signs. A bare permutation would hand back the item's mirror image for
+// an odd permutation, which is why the legacy odd codes negate x and every signed code has
+// determinant +1: no code is ever a reflection. The result is translated so its bounding box
+// starts at the origin.
 func Rotate(vertices []Vertex, rotation string) ([]Vertex, error) {
-	axes, ok := sourceAxes[rotation]
+	axes, ok := orientation.SourceAxes(rotation)
 	if !ok {
 		return nil, fmt.Errorf("unknown rotation %q", rotation)
 	}
-	sign := int64(1)
-	if permutationIsOdd(axes) {
-		sign = -1
-	}
+	signs, _ := orientation.AxisSigns(rotation)
 	turned := make([]Vertex, len(vertices))
 	for index, vertex := range vertices {
-		turned[index] = Vertex{sign * vertex[axes[0]], vertex[axes[1]], vertex[axes[2]]}
+		turned[index] = Vertex{signs[0] * vertex[axes[0]], signs[1] * vertex[axes[1]], signs[2] * vertex[axes[2]]}
 	}
 	lower, _ := BoundingExtent(turned)
 	for index := range turned {

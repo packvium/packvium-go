@@ -16,7 +16,9 @@ func requestInstances(t *testing.T, items []*domain.Item, containers []*domain.C
 	return request.Instances()
 }
 
-// lowest_cost reads the same five numbers in its own order; nothing else gets any.
+// lowest_cost reads the same five numbers in its own order; maximum_value,
+// open_dimension_height and maximum_volume add their own term to four of them; the billed
+// objectives get none.
 func TestTheRequestBoundIsStatedOnlyForTheCoveredObjectives(t *testing.T) {
 	items := []*domain.Item{testItem(t, "A", false)}
 	_, tall := testContainers(t)
@@ -30,7 +32,17 @@ func TestTheRequestBoundIsStatedOnlyForTheCoveredObjectives(t *testing.T) {
 	if got := ObjectiveBoundFor(instances, containers, "lowest_cost"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("lowest_cost %v, want %v", got, want)
 	}
-	for _, objective := range []string{"maximum_value", "maximum_volume", "open_dimension_height", "shipping_cost"} {
+	for objective, term := range map[string]int{"maximum_value": 1, "open_dimension_height": 1, "maximum_volume": 0} {
+		got := ObjectiveBoundFor(instances, containers, objective)
+		if len(got) != 5 {
+			t.Fatalf("%s states %v", objective, got)
+		}
+		rest := append(append([]int64(nil), got[:term]...), got[term+1:]...)
+		if !reflect.DeepEqual(rest, vector[:4]) {
+			t.Errorf("%s states %v around its own term, want %v", objective, got, vector[:4])
+		}
+	}
+	for _, objective := range []string{"shipping_cost", "lowest_landed_cost"} {
 		if got := ObjectiveBoundFor(instances, containers, objective); got != nil {
 			t.Errorf("%s states %v", objective, got)
 		}

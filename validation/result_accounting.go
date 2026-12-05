@@ -154,7 +154,7 @@ func fitsEmpty(container *containerSpec, size [3]*big.Int) bool {
 		}
 	}
 	return !container.flatBag || (add(size[0], size[2]).Cmp(container.inner[0]) <= 0 &&
-		add(size[1], size[2]).Cmp(container.inner[1]) <= 0)
+		add(size[1], size[2]).Cmp(add(container.inner[1], container.sideGusset)) <= 0)
 }
 
 // fitsSome stops at the first fit, as the reference's generator does, so an unknown rotation
@@ -225,7 +225,7 @@ func checkReasonProof(unpacked interface{}, spec *itemSpec, context *checkContex
 
 func checkProvenReason(unpacked, reason interface{}, spec *itemSpec, context *checkContext, itemID string,
 	issues *[]ResultIssue) {
-	every := stringValues(rotationCodes)
+	every := stringValues(boxRotations)
 	invalid := func(detail string) {
 		*issues = append(*issues, ResultIssue{"invalid_proven_reason", itemID + ": " + detail})
 	}

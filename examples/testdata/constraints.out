@@ -37,3 +37,8 @@ group -- one member cannot be placed, so none of them is
       kit-3#1: Proven: does not fit inside any offered container in any rotation
       kit-2#1: Inferred: belongs to a group that could not all be placed together
       kit-1#1: Inferred: belongs to a group that could not all be placed together
+
+pallet_overhang_limit
+  no limit:        0 pallet(s), 1 refused
+  50 mm each way:  1 pallet(s), 0 refused
+      achieved 1250 x 850 mm, crate at (25, 25), support_ratio 0.903529

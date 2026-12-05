@@ -75,7 +75,7 @@ func admitFixedPlacements(request *domain.PackingRequest, minimumSupportRatio fl
 	taken := map[string]bool{}
 	for index, group := range grouped {
 		packed[index] = domain.NewPackedContainer(containers[group.containerID], group.sequence,
-			withSupportAndLoads(group.placements))
+			withSupportAndLoads(group.placements, containers[group.containerID].Deck()))
 		for _, placement := range group.placements {
 			taken[placement.Instance().ID()] = true
 		}
@@ -252,13 +252,14 @@ func spellIntegers(values []int64) string {
 // withSupportAndLoads is each fixed item's support ratio from the fixed items under it, and
 // its top load. Support is measured against every other fixed item in the container, not
 // only the ones listed before it: the set is one arrangement, and listing order is not
-// physics. O(p^2) for p placements.
-func withSupportAndLoads(placements []domain.Placement) []domain.Placement {
+// physics; a floor placement on a pallet frame rests on its overlap with the deck. O(p^2) for
+// p placements.
+func withSupportAndLoads(placements []domain.Placement, deck *domain.Deck) []domain.Placement {
 	supported := make([]domain.Placement, len(placements))
 	for index, placement := range placements {
 		others := make([]domain.Placement, 0, len(placements)-1)
 		others = append(append(others, placements[:index]...), placements[index+1:]...)
-		supported[index] = placement.WithSupportRatio(supportRatio(others, placement))
+		supported[index] = placement.WithSupportRatio(supportRatio(others, placement, deck))
 	}
 	loads := constraint.TopLoads(constraint.Units(supported))
 	for index := range supported {
@@ -267,9 +268,9 @@ func withSupportAndLoads(placements []domain.Placement) []domain.Placement {
 	return supported
 }
 
-func supportRatio(others []domain.Placement, placement domain.Placement) float64 {
+func supportRatio(others []domain.Placement, placement domain.Placement, deck *domain.Deck) float64 {
 	if placement.EnvelopeOrigin().Z() == 0 {
-		return 1.0
+		return domain.FloorSupportRatio(deck, placement.EnvelopeBox())
 	}
 	support := constraint.CandidateView(others, placement.Instance(), placement.EnvelopeBox())
 	return support.ExactSupportingArea().Ratio(placement.EnvelopeDimensions().ExactBaseArea())

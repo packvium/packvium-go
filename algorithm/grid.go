@@ -64,6 +64,10 @@ func latticeProfile(item *domain.Item) string {
 	// the stacking rule as well.
 	field(optionalString(item.StackingGroup()))
 	field(item.AcceptsStackingGroups().Sorted())
+	// The lattice packs a rigid box alone, so the shape is part of the key too: otherwise a
+	// compressible type of the same size and weight joins a rigid prototype's lattice and is
+	// stacked with no crush check at all.
+	field(string(item.ShapeType()))
 	return profile.String()
 }
 
@@ -188,7 +192,10 @@ func (g GridSolver) mustDelegate(container *domain.Container, items []domain.Ite
 	// Stack density needs the cumulative column load, axles the changing moment, and a hull or
 	// a compressible item per-candidate geometry: the closed form sees none of them.
 	// A bag's girth rule couples the axes, which only the per-candidate check applies exactly.
-	return container.VoidFillReserveRatio() > 0 || container.IsFlatBag() || container.MaxStackDensity() != nil ||
+	// The lattice rests every floor cell on the whole floor; a pallet's frame bears weight only
+	// on its deck, which the per-candidate support check reads.
+	return container.VoidFillReserveRatio() > 0 || container.IsFlatBag() || container.Deck() != nil ||
+		container.MaxStackDensity() != nil ||
 		container.Axles() != nil ||
 		prototype.ShapeType() != domain.RigidCuboid
 }

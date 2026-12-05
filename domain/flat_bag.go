@@ -8,25 +8,43 @@ package domain
 // ordinary boundary holds and a + c <= L and b + c <= W: a loop of film round the package's
 // cross-section is at least as long as that section's perimeter. The extents only grow as
 // boxes are added, so a verdict reached for a candidate never flips when more items follow.
+//
+// A gusseted_bag has side gussets of depth G folded into each long edge: the tube round the
+// package's y-z section is 2(W + G) long instead of 2W, so the width sum becomes
+// b + c <= W + G. The length sum is unchanged, and G = 0 is the flat bag.
 
-// FlatBag is the one deformable boundary kind.
+// FlatBag is the flat deformable boundary kind.
 const FlatBag = "flat_bag"
 
-// DeformableBoundaryKinds are the kinds a container may declare.
-var DeformableBoundaryKinds = []string{FlatBag}
+// GussetedBag is the deformable boundary kind with side gussets.
+const GussetedBag = "gusseted_bag"
 
-// GirthAdmits reports whether a package of extents (a, b, c) passes both girth inequalities.
-// The rigid boundary is the caller's own check. O(1); a, b and c lie inside the bag, so the
-// sums cannot overflow.
+// DeformableBoundaryKinds are the kinds a container may declare.
+var DeformableBoundaryKinds = []string{FlatBag, GussetedBag}
+
+// GirthAdmits reports whether a package of extents (a, b, c) passes both girth inequalities
+// of a flat bag. The rigid boundary is the caller's own check. O(1); a, b and c lie inside
+// the bag, so the sums cannot overflow.
 func GirthAdmits(inner Dimensions, a, b, c int64) bool {
-	return a+c <= inner.Length().Ticks() && b+c <= inner.Width().Ticks()
+	return GirthAdmitsWithGusset(inner, a, b, c, 0)
+}
+
+// GirthAdmitsWithGusset is GirthAdmits for a bag whose side gusset is gusset ticks deep, 0
+// for a flat bag: the width sum is b + c <= W + G. O(1); G is at most W, so no sum overflows.
+func GirthAdmitsWithGusset(inner Dimensions, a, b, c, gusset int64) bool {
+	return a+c <= inner.Length().Ticks() && b+c <= inner.Width().Ticks()+gusset
 }
 
 // FitsFlatBagAlone reports whether one box of these dimensions, alone at the origin, fits a
 // flat bag.
 func FitsFlatBagAlone(inner, dimensions Dimensions) bool {
-	return dimensions.FitsInside(inner) &&
-		GirthAdmits(inner, dimensions.Length().Ticks(), dimensions.Width().Ticks(), dimensions.Height().Ticks())
+	return FitsBagAlone(inner, dimensions, 0)
+}
+
+// FitsBagAlone is FitsFlatBagAlone for a bag whose side gusset is gusset ticks deep.
+func FitsBagAlone(inner, dimensions Dimensions, gusset int64) bool {
+	return dimensions.FitsInside(inner) && GirthAdmitsWithGusset(inner, dimensions.Length().Ticks(),
+		dimensions.Width().Ticks(), dimensions.Height().Ticks(), gusset)
 }
 
 // Extent is (max x2, max y2, max z2) over the envelopes of placements, zero for none. O(p).

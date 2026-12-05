@@ -6,15 +6,16 @@ import (
 	"sort"
 
 	"github.com/packvium/packvium-go/internal/canonicaljson"
+	"github.com/packvium/packvium-go/internal/orientation"
 )
 
 // Axes are a point's members, in order.
 var Axes = []string{"x", "y", "z"}
 
-// Orientations are the six rotation codes.
+// Orientations are the six legacy rotation codes, a box's whole vocabulary.
 var Orientations = []string{"LWH", "LHW", "WLH", "WHL", "HLW", "HWL"}
 
-// IsOrientation reports whether value is one of the six codes.
+// IsOrientation reports whether value is one of the six legacy codes.
 func IsOrientation(value interface{}) bool {
 	text, ok := value.(string)
 	if !ok {
@@ -36,6 +37,51 @@ func OrientationRule() string {
 		spelled[index] = code
 	}
 	return "must be one of " + canonicaljson.Spelling(spelled)
+}
+
+// OrientationRefusal is why value cannot orient an item of this shape, as the reason and the
+// detail every field naming a requested item's orientation words it, or "" for both when it
+// can. where names the value inside the detail, as a fixed placement or a revision event
+// words its own refusals; empty for none. A signed code beside a non-hull is invalid_value,
+// anything else outside the item's vocabulary not_allowed. O(1).
+func OrientationRefusal(value interface{}, hull bool, where string) (string, string) {
+	reason := orientation.RefusalReason(value, hull)
+	switch reason {
+	case "":
+		return "", ""
+	case "invalid_value":
+		if where == "" {
+			return reason, orientation.SignedCodeNeedsAHull
+		}
+		return reason, where + ": " + orientation.SignedCodeNeedsAHull
+	}
+	vocabulary := orientation.Vocabulary(hull)
+	spelled := make([]interface{}, len(vocabulary))
+	for index, code := range vocabulary {
+		spelled[index] = code
+	}
+	rule := "must be one of " + canonicaljson.Spelling(spelled)
+	if where == "" {
+		return reason, rule
+	}
+	return reason, where + " " + rule
+}
+
+// HullItemTypes are the ids of the requested item types that are convex hulls, read from
+// JSON items as written; anything that is not an item object names no hull. O(items).
+func HullItemTypes(items interface{}) map[string]bool {
+	hulls := map[string]bool{}
+	list, _ := items.([]interface{})
+	for _, raw := range list {
+		item, ok := raw.(map[string]interface{})
+		if !ok || item["shape_type"] != "convex_hull" {
+			continue
+		}
+		if id, ok := item["id"].(string); ok {
+			hulls[id] = true
+		}
+	}
+	return hulls
 }
 
 // Refusal builds an error from its message and the pointer of the bad value.

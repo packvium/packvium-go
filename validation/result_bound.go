@@ -12,11 +12,34 @@ import (
 // which is what it checks. O(t log t + c log c) for t item types and c container types, O(t + c)
 // memory, once per result.
 
-// boundOrders is where each covered objective reads (L0, L1, L2, L3, L4) in its own score
-// order; any other objective has no bound.
-var boundOrders = map[string][]int{
-	"default":     {0, 1, 2, 3, 4},
-	"lowest_cost": {0, 2, 1, 3, 4},
+// boundKey is one position of a stated bound: an index into (L0, L1, L2, L3, L4), or, when term
+// is set, the one key only that objective ranks by.
+type boundKey struct {
+	position int
+	term     string
+}
+
+func keys(positions ...interface{}) []boundKey {
+	order := make([]boundKey, len(positions))
+	for index, position := range positions {
+		switch typed := position.(type) {
+		case int:
+			order[index] = boundKey{position: typed}
+		case string:
+			order[index] = boundKey{term: typed}
+		}
+	}
+	return order
+}
+
+// boundOrders is where each covered objective reads its bound in its own score order; any other
+// objective has no bound.
+var boundOrders = map[string][]boundKey{
+	"default":               keys(0, 1, 2, 3, 4),
+	"lowest_cost":           keys(0, 2, 1, 3, 4),
+	"maximum_value":         keys(0, "value_forgone", 1, 2, 3),
+	"open_dimension_height": keys(0, "achieved_height", 1, 2, 3),
+	"maximum_volume":        keys("unpacked_volume_ppm", 0, 1, 2, 3),
 }
 
 // The one refusal predicate's two ceilings.
@@ -316,15 +339,58 @@ func statedBound(request, status interface{}, context *checkContext) ([]*big.Int
 	if isText(status, "invalid_result") {
 		return nil, "status is 'invalid_result'"
 	}
-	bound := requestLowerBound(boundInputs(context))
+	volumes, weights, shrinks, containers := boundInputs(context)
+	bound := requestLowerBound(volumes, weights, shrinks, containers)
 	if bound == nil {
 		return nil, "the request is past a declared ceiling"
 	}
 	ordered := make([]*big.Int, len(order))
-	for index, position := range order {
-		ordered[index] = bound[position]
+	for index, key := range order {
+		ordered[index] = bound[key.position]
+		if key.term != "" {
+			ordered[index] = objectiveTerm(key.term, context, volumes, shrinks, containers, bound[0])
+		}
+		if ordered[index].Cmp(maxBoundValue) > 0 {
+			return nil, "the " + objective + " key is past the portable ceiling"
+		}
 	}
 	return ordered, ""
+}
+
+// objectiveTerm is the key only one objective ranks by, each conditional on L0 like the five:
+// the least value forgone and the least summed top of a packing leaving unpacked behind, and
+// the least unpacked share of requested volume any packing scores. O(t log t + c).
+func objectiveTerm(name string, context *checkContext, volumes []valueRun, shrinks bool,
+	containers []boundContainer, unpacked *big.Int) *big.Int {
+	if name == "value_forgone" {
+		var values []valueRun
+		for _, value := range context.items.values {
+			spec := value.(*itemSpec)
+			worth := bi(0)
+			if truthy(spec.value) {
+				worth = integer(spec.value, "value")
+			}
+			values = append(values, valueRun{worth, integer(spec.quantity, "quantity")})
+		}
+		return smallestSum(sortedRuns(values), unpacked)
+	}
+	if shrinks {
+		return bi(0)
+	}
+	if name == "achieved_height" {
+		placed := sub(runCount(volumes), unpacked)
+		floors := positiveValues(containers, func(c boundContainer) *big.Int { return c.baseArea })
+		if placed.Sign() <= 0 || len(floors) == 0 {
+			return bi(0)
+		}
+		return ceilDiv(smallestSum(volumes, placed), largestOf(floors))
+	}
+	requested := runSum(volumes)
+	capacity := capacityTotal(containers, func(c boundContainer) *big.Int { return c.usable })
+	if requested.Sign() == 0 || capacity == nil {
+		return bi(0)
+	}
+	return ceilDiv(mul(maxInt(bi(0), sub(requested, capacity)), bi(scoreScale)), requested)
 }
 
 // departure is the first position where score leaves bound and the sign of the difference,

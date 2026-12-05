@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/packvium/packvium-go/config"
+	"github.com/packvium/packvium-go/constraint"
 	"github.com/packvium/packvium-go/domain"
 	"github.com/packvium/packvium-go/internal/ints"
 )
@@ -178,10 +179,98 @@ func (p *containerPlanner) greedy(solver SingleContainerSolver, items []domain.I
 // limit unwinds as TimeLimitReached.
 func (p *containerPlanner) trial(solver SingleContainerSolver, container *domain.Container, sequence int64,
 	items []domain.ItemInstance, cfg *config.PackingConfig, stats *SearchStats, deadline *Deadline) (SingleContainerSolution, int64) {
-	if container.MadeToMeasure() == nil {
-		return solver.PackOne(container, sequence, items, cfg, stats, deadline), 1
+	if container.MadeToMeasure() != nil {
+		return p.madeToMeasureTrial(solver, container, sequence, items, cfg, stats, deadline)
 	}
-	return p.madeToMeasureTrial(solver, container, sequence, items, cfg, stats, deadline)
+	if container.Deck() != nil && !container.HasPreloaded() {
+		return palletTrial(solver, container, sequence, items, cfg, stats, deadline)
+	}
+	return solver.PackOne(container, sequence, items, cfg, stats, deadline), 1
+}
+
+// palletTrial packs the deck alone first and uses the overhang only when it places more.
+// Every solver starts at its frame's origin, the corner of the overhang zone, so a frame solve
+// overhangs even a load the deck holds, and is billed for it. The deck rung is the container
+// as declared; its trial moves onto the frame unchanged. At most two solves; a deck rung that
+// did not place everything proves nothing about the frame, so a trial that needed both is
+// never exhaustive. A frame with fixed items skips the rung, since they may already overhang.
+func palletTrial(solver SingleContainerSolver, frame *domain.Container, sequence int64, items []domain.ItemInstance,
+	cfg *config.PackingConfig, stats *SearchStats, deadline *Deadline) (SingleContainerSolution, int64) {
+	rungConfig := withCoordinates(cfg)
+	deck := frame.Deck()
+	onDeck := solver.PackOne(frame.DeckAlone(), sequence, items, rungConfig, stats, deadline)
+	placedOnDeck := onDeck.State.PlacementCount()
+	if placedOnDeck == int64(len(items)) || onDeck.TimeLimitReached || deadline.Expired() {
+		return moved(frame, onDeck, deck.X, deck.Y), 1
+	}
+	var framed SingleContainerSolution
+	if untilTimeLimit(func() { framed = solver.PackOne(frame, sequence, items, rungConfig, stats, deadline) }) {
+		kept := moved(frame, onDeck, deck.X, deck.Y)
+		kept.Exhaustive, kept.TimeLimitReached = false, true
+		return kept, 1
+	}
+	if framed.State.PlacementCount() > placedOnDeck {
+		chosen := seated(frame, framed, cfg)
+		chosen.Exhaustive = false
+		return chosen, 2
+	}
+	kept := moved(frame, onDeck, deck.X, deck.Y)
+	kept.Exhaustive, kept.TimeLimitReached = false, framed.TimeLimitReached
+	return kept, 2
+}
+
+// withCoordinates is cfg asking for placement coordinates: a rung trial is rebuilt or
+// re-cut from its placements, which a compact lattice does not list.
+func withCoordinates(cfg *config.PackingConfig) *config.PackingConfig {
+	if cfg.RequirePlacementCoordinates() {
+		return cfg
+	}
+	options := cfg.Options()
+	options.RequirePlacementCoordinates = true
+	return mustConfig(options)
+}
+
+// moved is a trial's whole load moved by (dx, dy) on the frame, rebuilt so the state's points
+// and index describe the frame. Relative geometry is unchanged, so only a floor placement's
+// support, its overlap with the deck, is measured again. O(p) adds.
+func moved(frame *domain.Container, one SingleContainerSolution, dx, dy int64) SingleContainerSolution {
+	state := NewContainerState(frame, one.State.Sequence)
+	deck := frame.Deck()
+	for _, placement := range one.State.Placements {
+		shifted := placement.Shifted(dx, dy)
+		if shifted.EnvelopeOrigin().Z() == 0 {
+			shifted = shifted.WithSupportRatio(domain.FloorSupportRatio(deck, shifted.EnvelopeBox()))
+		}
+		state.Add(shifted)
+	}
+	one.State, one.DominantLattice = state, false
+	return one
+}
+
+// seated is a frame trial moved to the least overhang, kept where the solver left it if the
+// move would leave a floor placement short of support. O(p).
+func seated(frame *domain.Container, one SingleContainerSolution, cfg *config.PackingConfig) SingleContainerSolution {
+	boxes := make([]domain.Box, len(one.State.Placements))
+	for index, placement := range one.State.Placements {
+		boxes[index] = placement.EnvelopeBox()
+	}
+	dx, dy := frame.Deck().CentringOffset(boxes)
+	if dx == 0 && dy == 0 {
+		return one
+	}
+	candidate := moved(frame, one, dx, dy)
+	support := constraint.NewSupportConstraint(cfg.MinimumSupportRatio())
+	for _, placement := range candidate.State.Placements {
+		if placement.EnvelopeOrigin().Z() != 0 {
+			continue
+		}
+		context := constraint.NewContext(frame, nil, placement.Instance(), placement.EnvelopeOrigin(),
+			placement.Rotation(), placement.Dimensions(), placement.EnvelopeDimensions())
+		if !support.Evaluate(context).Allowed() {
+			return one
+		}
+	}
+	return candidate
 }
 
 // madeToMeasureTrial tries each solving envelope in ascending order and keeps the first that
@@ -195,12 +284,7 @@ func (p *containerPlanner) madeToMeasureTrial(solver SingleContainerSolver, cont
 	deadline *Deadline) (SingleContainerSolution, int64) {
 	maximum := domain.Triple(container.InnerDimensions())
 	rungs := container.MadeToMeasure().SolvingEnvelopes(maximum, domain.InstanceEdges(items, cfg.Clearance().Ticks()))
-	rungConfig := cfg
-	if !cfg.RequirePlacementCoordinates() {
-		options := cfg.Options()
-		options.RequirePlacementCoordinates = true
-		rungConfig = mustConfig(options)
-	}
+	rungConfig := withCoordinates(cfg)
 	var best, last *SingleContainerSolution
 	var bestKey SortKey
 	stopped := false
@@ -221,7 +305,10 @@ func (p *containerPlanner) madeToMeasureTrial(solver SingleContainerSolver, cont
 		solved := one
 		last = &solved
 		if one.State.PlacementCount() > 0 {
-			fabricated := fabricatedTrial(container, one)
+			fabricated := fabricatedTrial(container, one, domain.Extent(one.State.Placements))
+			if !keepsReserve(fabricated.State) {
+				fabricated = fabricatedTrial(container, one, rung)
+			}
 			if one.State.PlacementCount() == int64(len(items)) {
 				return fabricated, trials
 			}
@@ -244,14 +331,23 @@ func (p *containerPlanner) madeToMeasureTrial(solver SingleContainerSolver, cont
 	return result, trials
 }
 
-// fabricatedTrial is a rung trial as the box cut for it: the achieved extent of its
-// placements, envelope far faces with clearance, rounded up onto the machine grid. O(p).
-func fabricatedTrial(declared *domain.Container, one SingleContainerSolution) SingleContainerSolution {
+// fabricatedTrial is a rung trial as the box cut for it: cut to achieved, the achieved extent
+// of its placements (envelope far faces with clearance) or the rung itself, rounded up onto
+// the machine grid, where a rung already lies. O(p).
+func fabricatedTrial(declared *domain.Container, one SingleContainerSolution, achieved [3]int64) SingleContainerSolution {
 	state := one.State.Copy()
-	state.Container = declared.Fabricate(domain.Extent(state.Placements))
+	state.Container = declared.Fabricate(achieved)
 	state.usableVolume = nil
 	one.State, one.Exhaustive, one.DominantLattice = state, false, false
 	return one
+}
+
+// keepsReserve reports whether a fabricated box keeps its void-fill reserve. The reserve is a
+// share of the box that ships, so a box cut tight to its load can break a reserve the rung
+// kept: the trial then cuts the rung itself, on the grid by construction and solved under its
+// reserve. O(1).
+func keepsReserve(state *ContainerState) bool {
+	return state.Container.VoidFillReserveRatio() == 0 || state.UsedVolume.Cmp(state.UsableVolume()) <= 0
 }
 
 func withoutIDs(items []domain.ItemInstance, ids map[string]bool) []domain.ItemInstance {

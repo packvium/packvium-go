@@ -7,14 +7,56 @@ import (
 
 // The request, read independently of the engine's own model.
 
-var (
-	exitDirections   = []string{"+x", "-x", "+y", "-y", "+z", "-z"}
-	rotationCodes    = []string{"LWH", "LHW", "WLH", "WHL", "HLW", "HWL"}
-	uprightRotations = []string{"LWH", "WLH"}
-	rotationAxes     = map[string][3]int{
-		"LWH": {0, 1, 2}, "LHW": {0, 2, 1}, "WLH": {1, 0, 2}, "WHL": {1, 2, 0}, "HLW": {2, 0, 1}, "HWL": {2, 1, 0},
+var exitDirections = []string{"+x", "-x", "+y", "-y", "+z", "-z"}
+
+// boxRotations are the six legacy orientation codes: every box a cuboid can make, and an
+// item's default list.
+var boxRotations = []string{"LWH", "LHW", "WLH", "WHL", "HLW", "HWL"}
+
+// rotationEntry is one of the 24 proper rotations: the declared side each container axis
+// takes its extent from, and the sign it carries.
+type rotationEntry struct {
+	code  string
+	axes  [3]int
+	signs [3]int64
+}
+
+// rotationTable is every proper rotation in canonical table order, written out rather than
+// derived, so this table is a second statement of the contract and not a copy of an engine's.
+// The legacy codes negate x exactly when their permutation is odd.
+var rotationTable = []rotationEntry{
+	{"LWH", [3]int{0, 1, 2}, [3]int64{1, 1, 1}}, {"LHW", [3]int{0, 2, 1}, [3]int64{-1, 1, 1}},
+	{"WLH", [3]int{1, 0, 2}, [3]int64{-1, 1, 1}}, {"WHL", [3]int{1, 2, 0}, [3]int64{1, 1, 1}},
+	{"HLW", [3]int{2, 0, 1}, [3]int64{1, 1, 1}}, {"HWL", [3]int{2, 1, 0}, [3]int64{-1, 1, 1}},
+	{"+L-W-H", [3]int{0, 1, 2}, [3]int64{1, -1, -1}}, {"-L+W-H", [3]int{0, 1, 2}, [3]int64{-1, 1, -1}},
+	{"-L-W+H", [3]int{0, 1, 2}, [3]int64{-1, -1, 1}},
+	{"+L-H+W", [3]int{0, 2, 1}, [3]int64{1, -1, 1}}, {"+L+H-W", [3]int{0, 2, 1}, [3]int64{1, 1, -1}},
+	{"-L-H-W", [3]int{0, 2, 1}, [3]int64{-1, -1, -1}},
+	{"+W-L+H", [3]int{1, 0, 2}, [3]int64{1, -1, 1}}, {"+W+L-H", [3]int{1, 0, 2}, [3]int64{1, 1, -1}},
+	{"-W-L-H", [3]int{1, 0, 2}, [3]int64{-1, -1, -1}},
+	{"+W-H-L", [3]int{1, 2, 0}, [3]int64{1, -1, -1}}, {"-W+H-L", [3]int{1, 2, 0}, [3]int64{-1, 1, -1}},
+	{"-W-H+L", [3]int{1, 2, 0}, [3]int64{-1, -1, 1}},
+	{"+H-L-W", [3]int{2, 0, 1}, [3]int64{1, -1, -1}}, {"-H+L-W", [3]int{2, 0, 1}, [3]int64{-1, 1, -1}},
+	{"-H-L+W", [3]int{2, 0, 1}, [3]int64{-1, -1, 1}},
+	{"+H-W+L", [3]int{2, 1, 0}, [3]int64{1, -1, 1}}, {"+H+W-L", [3]int{2, 1, 0}, [3]int64{1, 1, -1}},
+	{"-H-W-L", [3]int{2, 1, 0}, [3]int64{-1, -1, -1}},
+}
+
+// rotationByCode indexes the table; uprightRotations are the codes that keep the item's own
+// height vertical and pointing up (z takes +H), in table order.
+var rotationByCode, uprightRotations = indexRotations()
+
+func indexRotations() (map[string]rotationEntry, []string) {
+	byCode := make(map[string]rotationEntry, len(rotationTable))
+	var upright []string
+	for _, entry := range rotationTable {
+		byCode[entry.code] = entry
+		if entry.axes[2] == 2 && entry.signs[2] == 1 {
+			upright = append(upright, entry.code)
+		}
 	}
-)
+	return byCode, upright
+}
 
 // tagSet is a frozenset of the request's tag strings.
 type tagSet map[string]bool
@@ -122,6 +164,12 @@ type containerSpec struct {
 	flatBag               bool
 	reportsAchievedExtent bool
 	madeToMeasure         *machineSpec
+	// sideGusset is a gusseted bag's side gusset depth G in ticks, which widens the width
+	// girth to b + c <= W + G; 0 for a flat bag and every rigid container.
+	sideGusset *big.Int
+	// deck is the weight-bearing deck (x, y, length, width) inside a pallet's solving frame,
+	// which inner then is; nil for every other container.
+	deck *[4]*big.Int
 }
 
 type tagLimit struct {
@@ -131,12 +179,14 @@ type tagLimit struct {
 
 func (c *containerSpec) volume() *big.Int { return mul(mul(c.inner[0], c.inner[1]), c.inner[2]) }
 
-func axesOf(orientation string) [3]int {
-	axes, known := rotationAxes[orientation]
+func axesOf(orientation string) [3]int { return rotationOf(orientation).axes }
+
+func rotationOf(orientation string) rotationEntry {
+	entry, known := rotationByCode[orientation]
 	if !known {
 		panic(shapeRefusal("unknown orientation " + pyRepr(orientation)))
 	}
-	return axes
+	return entry
 }
 
 // isRotation is `orientation in ROTATIONS` for any JSON value; an unhashable one is the
@@ -147,7 +197,7 @@ func isRotation(orientation interface{}) bool {
 	if !ok {
 		return false
 	}
-	_, known := rotationAxes[typed]
+	_, known := rotationByCode[typed]
 	return known
 }
 
@@ -158,14 +208,9 @@ func parseItems(request interface{}, unit string) *orderedMap {
 		keepUpright := flag(raw, "keep_upright", false, where)
 		stackable := flag(raw, "stackable", true, where)
 		mustBeOnFloor := flag(raw, "must_be_on_floor", false, where)
-		var rotations []interface{}
-		switch declared := get(raw, "allowed_rotations", nil); {
-		case declared != nil:
-			rotations = items(declared, "allowed_rotations")
-		case keepUpright:
-			rotations = stringValues(uprightRotations)
-		default:
-			rotations = stringValues(rotationCodes)
+		rotations := allowedRotations(raw, keepUpright)
+		if len(rotations) == 0 {
+			panic(contractRefusal(where + ".allowed_rotations must allow at least one rotation after keep_upright"))
 		}
 		id := member(raw, "id")
 		spec := &itemSpec{
@@ -205,6 +250,34 @@ func parseItems(request interface{}, unit string) *orderedMap {
 	return specs
 }
 
+// allowedRotations is the codes an item may be placed in: its list, or the six legacy codes,
+// narrowed to the upright ones under keep_upright. A signed code counts only on a hull -- the
+// engines refuse it anywhere else -- so a box placed in one reads as a forbidden rotation.
+func allowedRotations(raw interface{}, keepUpright bool) []interface{} {
+	rotations := stringValues(boxRotations)
+	if listed := get(raw, "allowed_rotations", nil); listed != nil {
+		rotations = items(listed, "allowed_rotations")
+	}
+	if !isText(get(raw, "shape_type", nil), "convex_hull") {
+		rotations = keepCodes(rotations, boxRotations)
+	}
+	if keepUpright {
+		rotations = keepCodes(rotations, uprightRotations)
+	}
+	return rotations
+}
+
+// keepCodes keeps the values equal to one of codes, in order.
+func keepCodes(values []interface{}, codes []string) []interface{} {
+	kept := []interface{}{}
+	for _, value := range values {
+		if among(value, codes) {
+			kept = append(kept, value)
+		}
+	}
+	return kept
+}
+
 func stringValues(texts []string) []interface{} {
 	values := make([]interface{}, len(texts))
 	for index, value := range texts {
@@ -216,9 +289,11 @@ func stringValues(texts []string) []interface{} {
 func parseContainers(request interface{}, unit string) *orderedMap {
 	specs := newOrderedMap()
 	for _, raw := range items(member(request, "containers"), "request.containers") {
+		inner, deck := frameAndDeck(dimensionsOf(member(raw, "inner_dimensions"), unit),
+			get(raw, "pallet_overhang_limit", nil), unit)
 		spec := &containerSpec{
 			id:                   member(raw, "id"),
-			inner:                dimensionsOf(member(raw, "inner_dimensions"), unit),
+			inner:                inner,
 			accessDirections:     accessDirectionsOf(raw),
 			costMinor:            integer(get(raw, "cost_minor", bi(0)), "cost_minor"),
 			maxPayload:           measured(raw, "max_payload", "g", weightTicks),
@@ -232,6 +307,8 @@ func parseContainers(request interface{}, unit string) *orderedMap {
 			maxStackDensity:      measured(raw, "max_stack_density", "g", weightTicks),
 			rateTable:            get(raw, "rate_table", nil),
 			flatBag:              get(raw, "deformable_boundary", nil) != nil,
+			sideGusset:           sideGussetOf(get(raw, "deformable_boundary", nil), unit),
+			deck:                 deck,
 		}
 		if outer := get(raw, "outer_dimensions", nil); outer != nil {
 			sides := dimensionsOf(outer, unit)
@@ -239,13 +316,36 @@ func parseContainers(request interface{}, unit string) *orderedMap {
 		}
 		spec.axles, spec.hasAxles = axlesOf(raw, unit)
 		machine := get(raw, "made_to_measure", nil)
-		spec.reportsAchievedExtent = spec.flatBag || machine != nil
+		spec.reportsAchievedExtent = spec.flatBag || machine != nil || deck != nil
 		if machine != nil {
 			spec.madeToMeasure = machineOf(machine, unit)
 		}
 		specs.set(spec.id, spec)
 	}
 	return specs
+}
+
+// sideGussetOf is a gusseted bag's side gusset depth in ticks, else 0.
+func sideGussetOf(boundary interface{}, unit string) *big.Int {
+	if boundary == nil {
+		return bi(0)
+	}
+	depth := get(boundary, "side_gusset_depth", nil)
+	if depth == nil {
+		return bi(0)
+	}
+	return toTicks(depth, unit, lengthTicks)
+}
+
+// frameAndDeck is a pallet's solving frame and the deck inside it, else the declared size.
+func frameAndDeck(declared [3]*big.Int, limit interface{}, unit string) ([3]*big.Int, *[4]*big.Int) {
+	if limit == nil {
+		return declared, nil
+	}
+	overhangX := toTicks(member(limit, "length"), unit, lengthTicks)
+	overhangY := toTicks(member(limit, "width"), unit, lengthTicks)
+	frame := [3]*big.Int{add(declared[0], mul(bi(2), overhangX)), add(declared[1], mul(bi(2), overhangY)), declared[2]}
+	return frame, &[4]*big.Int{overhangX, overhangY, declared[0], declared[1]}
 }
 
 // measured is None when the key is absent or null, else the measure in ticks.

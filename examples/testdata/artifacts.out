@@ -27,7 +27,7 @@
 ==============================================================================
 3. A work order to print
 ==============================================================================
-  1977 bytes of HTML, one section per container, one checkbox per step
+  1978 bytes of HTML, one section per container, one checkbox per step
   contains a script or an external resource: False
 
   Self-contained on purpose: a work order that loads a stylesheet from the network
@@ -36,7 +36,7 @@
 ==============================================================================
 4. The same bytes in every engine, and a refusal instead of a guess
 ==============================================================================
-  canonical JSON: 4366 bytes, starting {"format":"packvium-operational-artifact...
+  canonical JSON: 4367 bytes, starting {"format":"packvium-operational-artifact...
   a v2 document: refused with unknown_format
 
   The canonical form is RFC 8785, so PHP, Rust and JavaScript build these exact

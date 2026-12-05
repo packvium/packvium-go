@@ -2,6 +2,7 @@ package validation
 
 import (
 	"math/big"
+	"unicode"
 )
 
 // One packed container: geometry, loads, accounting figures, and a made-to-measure box.
@@ -108,6 +109,9 @@ func checkAchievedExtent(packed interface{}, spec *containerSpec, clearance *big
 		return
 	}
 	extent := achievedExtent(packed, clearance)
+	if spec.deck != nil {
+		extent[0], extent[1] = palletFootprint(packed, spec.deck, clearance)
+	}
 	var stated []interface{}
 	if isDict(reported) {
 		for _, side := range sideNames {
@@ -119,10 +123,91 @@ func checkAchievedExtent(packed interface{}, spec *containerSpec, clearance *big
 			label.String() + ": reported " + optionalTuple(stated) + ", computed " + intTuple(extent[:])})
 	}
 	a, b, c := extent[0], extent[1], extent[2]
-	if spec.flatBag && (add(a, c).Cmp(spec.inner[0]) > 0 || add(b, c).Cmp(spec.inner[1]) > 0) {
-		*issues = append(*issues, ResultIssue{"bag_girth_exceeded", label.String() + ": a + c = " + add(a, c).String() +
-			", b + c = " + add(b, c).String() + ", flat size " + spec.inner[0].String() + " x " + spec.inner[1].String()})
+	if spec.flatBag && (add(a, c).Cmp(spec.inner[0]) > 0 || add(b, c).Cmp(add(spec.inner[1], spec.sideGusset)) > 0) {
+		detail := label.String() + ": a + c = " + add(a, c).String() + ", b + c = " + add(b, c).String() +
+			", flat size " + spec.inner[0].String() + " x " + spec.inner[1].String()
+		if spec.sideGusset.Sign() != 0 {
+			detail += ", side gusset " + spec.sideGusset.String()
+		}
+		*issues = append(*issues, ResultIssue{"bag_girth_exceeded", detail})
 	}
+}
+
+// palletFootprint is the deck grown by the overhang the placements use past each of its
+// edges. O(p).
+func palletFootprint(packed interface{}, deck *[4]*big.Int, clearance *big.Int) (*big.Int, *big.Int) {
+	lowX, lowY := deck[0], deck[1]
+	highX, highY := add(deck[0], deck[2]), add(deck[1], deck[3])
+	for _, placement := range items(member(packed, "placements"), "placements") {
+		envelope := envelopeOf(placement, clearance)
+		lowX, lowY = minInt(lowX, envelope.x), minInt(lowY, envelope.y)
+		highX, highY = maxInt(highX, envelope.x2), maxInt(highY, envelope.y2)
+	}
+	return sub(highX, lowX), sub(highY, lowY)
+}
+
+// billedSize is what a carrier measures: a bag's package; a pallet's declared footprint or
+// its grown deck, the larger per axis; else the declared outer, else inner size.
+func billedSize(packed interface{}, spec *containerSpec, clearance *big.Int) [3]*big.Int {
+	if spec.flatBag {
+		return achievedExtent(packed, clearance)
+	}
+	if spec.deck == nil {
+		if spec.outer != nil {
+			return *spec.outer
+		}
+		return spec.inner
+	}
+	length, width := palletFootprint(packed, spec.deck, clearance)
+	base := [3]*big.Int{spec.deck[2], spec.deck[3], spec.inner[2]}
+	if spec.outer != nil {
+		base = *spec.outer
+	}
+	return [3]*big.Int{maxInt(base[0], length), maxInt(base[1], width), base[2]}
+}
+
+// reportedReserveCut is whether a reported box larger than the tight cut is a reserve cut: the tight
+// box breaks the void-fill reserve, and the reported one is on the machine grid between the
+// tight box and the maximum. That it keeps the reserve is the ordinary reserve check's. Reads
+// the reported used volume, which used_volume_mismatch holds to the placements.
+func reportedReserveCut(packed interface{}, spec *containerSpec, machine *machineSpec, tight [3]*big.Int,
+	reported []interface{}) bool {
+	if spec.voidFillReserveRatio.Sign() == 0 || reported == nil {
+		return false
+	}
+	var sides [3]*big.Int
+	for axis := range sides {
+		side, isInteger := reported[axis].(*big.Int)
+		if !isInteger {
+			return false
+		}
+		sides[axis] = side
+	}
+	for axis := 0; axis < 3; axis++ {
+		onGrid := tight[axis].Cmp(sides[axis]) <= 0 && sides[axis].Cmp(spec.inner[axis]) <= 0 &&
+			mod(sub(sides[axis], machine.minimum[axis]), machine.increment[axis]).Sign() == 0
+		if !onGrid {
+			return false
+		}
+	}
+	used, isText := get(packed, "used_volume_ticks3", nil).(string)
+	if !isText || !allDigits(used) {
+		return false
+	}
+	volume := mul(mul(tight[0], tight[1]), tight[2])
+	scaled, scale := bi(ratioPPM(spec.voidFillReserveRatio)), bi(scoreScale)
+	reserved := add(mul(floorQuo(volume, scale), scaled), floorQuo(mul(mod(volume, scale), scaled), scale))
+	return pyInt(used, "used_volume_ticks3").Cmp(sub(volume, reserved)) > 0
+}
+
+// allDigits is str.isdigit for the decimal digits int() reads: non-empty, every rune a digit.
+func allDigits(text string) bool {
+	for _, character := range text {
+		if !unicode.IsDigit(character) {
+			return false
+		}
+	}
+	return text != ""
 }
 
 func optionalTuple(values []interface{}) string {
@@ -188,9 +273,16 @@ func checkMadeToMeasure(packed interface{}, compact bool, spec *containerSpec, c
 			break
 		}
 	}
-	if reported := reportedTicks(get(packed, "inner_dimensions", nil)); !matchesTicks(reported, fabricated[:]) {
+	reportedInner := reportedTicks(get(packed, "inner_dimensions", nil))
+	if !matchesTicks(reportedInner, fabricated[:]) && reportedReserveCut(packed, spec, machine, fabricated, reportedInner) {
+		for axis := 0; axis < 3; axis++ {
+			fabricated[axis] = reportedInner[axis].(*big.Int)
+			outer[axis] = add(fabricated[axis], machine.allowance[axis])
+		}
+	}
+	if !matchesTicks(reportedInner, fabricated[:]) {
 		*issues = append(*issues, ResultIssue{"fabricated_dimensions_mismatch",
-			containerID + ": reported " + optionalTuple(reported) + ", computed " + intTuple(fabricated[:])})
+			containerID + ": reported " + optionalTuple(reportedInner) + ", computed " + intTuple(fabricated[:])})
 	}
 	if reported := reportedTicks(get(packed, "outer_dimensions", nil)); !matchesTicks(reported, outer[:]) {
 		*issues = append(*issues, ResultIssue{"outer_dimensions_mismatch",
@@ -274,6 +366,9 @@ func checkContainer(packed interface{}, spec *containerSpec, context *checkConte
 	checkPairs(entries, label, issues)
 	supporters, directAbove := supportGraph(entries)
 	checkSupportAndLoad(entries, supporters, directAbove, globalSupport, issues)
+	if spec.deck != nil {
+		checkDeckSupport(entries, spec.deck, globalSupport, issues)
+	}
 	loads := propagateLoad(entries, supporters)
 	checkStackTopLoad(entries, loads, issues)
 	if spec.maxStackDensity != nil {

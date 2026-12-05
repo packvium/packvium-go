@@ -17,7 +17,11 @@ type sceneCase struct {
 		Shrinks bool   `json:"shrinks"`
 		Volume  string `json:"volume"`
 		Weight  int64  `json:"weight"`
+		Value   int64  `json:"value"`
 	} `json:"instances"`
+	// Objectives is each covered objective's bound, null where it is withheld; absent before
+	// the v2 scene.
+	Objectives map[string][]int64 `json:"objectives"`
 	Containers []struct {
 		BaseArea  int64  `json:"base_area"`
 		CostMinor int64  `json:"cost_minor"`
@@ -44,7 +48,7 @@ func sceneRef() string {
 	if ref := os.Getenv("PACKVIUM_CONFORMANCE_REF"); ref != "" {
 		return ref
 	}
-	return "v1.9.0"
+	return "v1.10.0"
 }
 
 // TestMatchesTheSharedBoundCorpus recomputes the vectors the reference wrote at the tag. It
@@ -61,11 +65,13 @@ func TestMatchesTheSharedBoundCorpus(t *testing.T) {
 	if err := json.Unmarshal(content, &document); err != nil {
 		t.Fatal(err)
 	}
+	objectiveVectors := 0
 	for _, scene := range document.Cases {
 		instances, containers := normalisedScene(t, scene)
 		if got := BoundsFromNormalised(instances, containers); !reflect.DeepEqual(got, scene.Bounds) {
 			t.Errorf("%s: %v, want %v", scene.Fixture, got, scene.Bounds)
 		}
+		objectiveVectors += checkObjectives(t, scene.Fixture, scene, containers)
 	}
 	// Every edge of the one refusal predicate, with the types in both orders: the order they
 	// are listed in must never decide whether a request is answered.
@@ -80,6 +86,7 @@ func TestMatchesTheSharedBoundCorpus(t *testing.T) {
 				t.Errorf("%s: %v (refused %v), want %v", edge.Name, got, refused, edge.Bounds)
 			}
 		}
+		objectiveVectors += checkObjectives(t, edge.Name, edge, containers)
 	}
 	if document.Edges != nil && len(document.Edges) < 10 {
 		t.Fatalf("the scene carries %d edges, too few to hold the predicate", len(document.Edges))
@@ -87,8 +94,25 @@ func TestMatchesTheSharedBoundCorpus(t *testing.T) {
 	if len(document.Cases) == 0 {
 		t.Fatal("no cases")
 	}
-	t.Logf("objective-bound scene (%s): %d cases recomputed, %d predicate edges", sceneRef(), len(document.Cases),
-		len(document.Edges))
+	t.Logf("objective-bound scene (%s): %d cases recomputed, %d predicate edges, %d objective vectors", sceneRef(),
+		len(document.Cases), len(document.Edges), objectiveVectors)
+}
+
+// checkObjectives holds each covered objective's bound to the scene's, and returns how many
+// it checked.
+func checkObjectives(t *testing.T, name string, scene sceneCase, containers []NormalisedContainer) int {
+	t.Helper()
+	instances := make([]ValuedInstance, len(scene.Instances))
+	for index, instance := range scene.Instances {
+		instances[index] = ValuedInstance{NormalisedInstance{bigOf(t, instance.Volume), instance.Weight, instance.Shrinks},
+			instance.Value}
+	}
+	for objective, want := range scene.Objectives {
+		if got := ObjectiveBoundFromNormalised(instances, containers, objective); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %s %v, want %v", name, objective, got, want)
+		}
+	}
+	return len(scene.Objectives)
 }
 
 func normalisedScene(t *testing.T, scene sceneCase) ([]NormalisedInstance, []NormalisedContainer) {

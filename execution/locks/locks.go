@@ -55,6 +55,8 @@ import (
 	"github.com/packvium/packvium-go/algorithm"
 	"github.com/packvium/packvium-go/constraint"
 	"github.com/packvium/packvium-go/domain"
+	"github.com/packvium/packvium-go/internal/canonicaljson"
+	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/internal/pyrepr"
 	"github.com/packvium/packvium-go/serialization"
 )
@@ -87,11 +89,18 @@ func lockSetError(format string, arguments ...interface{}) error {
 // type, exact integer position ticks and orientation -- never by item id, because an id is an
 // instance counter the engines need not agree on, and a lock that meant different boxes in
 // different runtimes would be worse than no lock.
+//
+// Since 1.10 a lock read from a plan also carries the placement's placement_id, the canonical
+// JSON of [container id, x, y, z, item type, orientation], and preservation is checked by it.
+// The container index is a position in the emitted container list, which the contract does
+// not fix, so a re-solve that opened the same containers in another order would report a held
+// lock as missing. A lock built without an id keeps the index rule.
 type PlacementLock struct {
 	containerIndex int
 	itemType       string
 	orientation    domain.Rotation
 	position       [3]int64
+	placementID    *string
 }
 
 // NewPlacementLock checks that the address is one the engine could have emitted.
@@ -111,7 +120,39 @@ func NewPlacementLock(containerIndex int, itemType, orientation string, position
 			return PlacementLock{}, fmt.Errorf("a lock's position cannot be negative")
 		}
 	}
-	return PlacementLock{containerIndex, itemType, rotation, position}, nil
+	return PlacementLock{containerIndex, itemType, rotation, position, nil}, nil
+}
+
+// NewPlacementLockWithID is NewPlacementLock for a lock that also names its placement_id,
+// whose last five entries must be the lock's own position, item type and orientation.
+func NewPlacementLockWithID(containerIndex int, itemType, orientation string, position [3]int64,
+	placementID string) (PlacementLock, error) {
+	lock, err := NewPlacementLock(containerIndex, itemType, orientation, position)
+	if err != nil {
+		return PlacementLock{}, err
+	}
+	if !lock.namesThisPlacement(placementID) {
+		return PlacementLock{}, fmt.Errorf("%s is not the placement id of this lock", pyrepr.String(placementID))
+	}
+	lock.placementID = &placementID
+	return lock, nil
+}
+
+// namesThisPlacement reports whether identifier is [container id, x, y, z, item type,
+// orientation] in canonical JSON with a non-empty container id and the lock's own last five
+// entries. Comparing the canonical spelling of those entries is the entry-by-entry check.
+func (l PlacementLock) namesThisPlacement(identifier string) bool {
+	decoded, err := jsonvalue.DecodeBytes([]byte(identifier))
+	parts, isList := decoded.([]interface{})
+	if err != nil || !isList || len(parts) != 6 {
+		return false
+	}
+	containerID, isText := parts[0].(string)
+	if !isText || containerID == "" {
+		return false
+	}
+	return canonicaljson.Identifier(containerID, l.position[0], l.position[1], l.position[2], l.itemType,
+		string(l.orientation)) == identifier
 }
 
 // ContainerIndex is the container's position in the result's container list.
@@ -125,6 +166,14 @@ func (l PlacementLock) Orientation() string { return string(l.orientation) }
 
 // PositionTicks is the exact origin, x, y and z, in ticks.
 func (l PlacementLock) PositionTicks() [3]int64 { return l.position }
+
+// PlacementID is the placement_id the lock names, and whether it names one.
+func (l PlacementLock) PlacementID() (string, bool) {
+	if l.placementID == nil {
+		return "", false
+	}
+	return *l.placementID, true
+}
 
 // Slot is the reference's (orientation, position) pair as its repr prints it, the form its
 // diagnostics quote.
@@ -186,7 +235,15 @@ func lockFromReference(containerIndex int, itemType string, reference map[string
 		}
 		position[axis] = value
 	}
-	return NewPlacementLock(containerIndex, itemType, orientation, position)
+	identifier, present := reference["placement_id"]
+	if !present || identifier == nil {
+		return NewPlacementLock(containerIndex, itemType, orientation, position)
+	}
+	text, isText := identifier.(string)
+	if !isText {
+		return PlacementLock{}, fmt.Errorf("%s is not the placement id of this lock", jsonvalue.Repr(identifier))
+	}
+	return NewPlacementLockWithID(containerIndex, itemType, orientation, position, text)
 }
 
 // lockConstraint refuses a locked type's candidates while that type still owes a locked slot.
@@ -345,10 +402,10 @@ func ResolveWithLocks(request map[string]interface{}, locks []PlacementLock,
 	if err != nil {
 		return LockedResolve{}, err
 	}
-	placed := placedAddresses(result)
+	placed, placedIDs := placedAddresses(result)
 	var missing []PlacementLock
 	for _, lock := range locks {
-		if !placed[address{lock.containerIndex, lock.itemType, string(lock.orientation), lock.position}] {
+		if !lock.heldIn(placed, placedIDs) {
 			missing = append(missing, lock)
 		}
 	}
@@ -403,11 +460,23 @@ type address struct {
 	position       [3]int64
 }
 
-// placedAddresses is every placement in the result. The container index is the container's
-// position in the emitted list, the order the execution plan indexes; a placement without
-// readable integer ticks is skipped, as the reference skips it.
-func placedAddresses(result map[string]interface{}) map[address]bool {
+// heldIn reports whether the result holds the lock: by its placement_id when it names one,
+// else at its address.
+func (l PlacementLock) heldIn(placed map[address]bool, placedIDs map[string]bool) bool {
+	if l.placementID != nil {
+		return placedIDs[*l.placementID]
+	}
+	return placed[address{l.containerIndex, l.itemType, string(l.orientation), l.position}]
+}
+
+// placedAddresses is every placement in the result, keyed both ways a lock addresses one. The
+// container index is the container's position in the emitted list, the order the execution
+// plan indexes; a placement_id names the container by id instead, and is unique in a valid
+// result, so it finds the placement whatever order the re-solve emitted its containers in. A
+// placement without readable integer ticks is skipped, as the reference skips it. O(P).
+func placedAddresses(result map[string]interface{}) (map[address]bool, map[string]bool) {
 	placed := map[address]bool{}
+	placedIDs := map[string]bool{}
 	for index, entry := range listOf(result["containers"]) {
 		container, _ := entry.(map[string]interface{})
 		for _, raw := range listOf(container["placements"]) {
@@ -417,9 +486,12 @@ func placedAddresses(result map[string]interface{}) map[address]bool {
 				continue
 			}
 			placed[address{index, fmt.Sprint(placement["item_type"]), fmt.Sprint(placement["orientation"]), position}] = true
+			if identifier, isText := placement["placement_id"].(string); isText {
+				placedIDs[identifier] = true
+			}
 		}
 	}
-	return placed
+	return placed, placedIDs
 }
 
 func ticksOf(value interface{}) ([3]int64, bool) {

@@ -12,9 +12,17 @@ var eventFields = map[string][]string{
 	"placement_verified":    {"placement"},
 }
 
-var placementFields = []string{"item_type", "container_type", "container_instance", "position", "orientation"}
+var placementFields = []string{"item_type", "container_type", "container_instance", "position", "orientation",
+	"placement_id"}
 
-func requireShape(raw interface{}) (map[string]interface{}, error) {
+// hullTypes are the request's hull item types, which alone may be placed in a signed
+// orientation.
+func hullTypes(request interface{}) map[string]bool {
+	fields, _ := request.(map[string]interface{})
+	return pointshape.HullItemTypes(fields["items"])
+}
+
+func requireShape(raw interface{}, hulls map[string]bool) (map[string]interface{}, error) {
 	event, ok := raw.(map[string]interface{})
 	if !ok {
 		return nil, refuse("invalid_event", "an event is a JSON object")
@@ -37,17 +45,19 @@ func requireShape(raw interface{}) (map[string]interface{}, error) {
 	if len(missing) > 0 {
 		return nil, refuse("invalid_event", "%s needs %s", kind, canonicaljson.Spelling(missing))
 	}
-	return event, validators[kind](event)
+	return event, validators[kind](event, hulls)
 }
 
-var validators = map[string]func(map[string]interface{}) error{
+// validators are each event type's own rule, given the request's hull item types (only a
+// placement reads them).
+var validators = map[string]func(map[string]interface{}, map[string]bool) error{
 	"item_missing":          validateItemMissing,
 	"container_substituted": validateContainerSubstituted,
 	"placement_locked":      validatePlacement,
 	"placement_verified":    validatePlacement,
 }
 
-func validateItemMissing(event map[string]interface{}) error {
+func validateItemMissing(event map[string]interface{}, _ map[string]bool) error {
 	if err := requireName(event["item_type"], "item_type"); err != nil {
 		return err
 	}
@@ -57,7 +67,7 @@ func validateItemMissing(event map[string]interface{}) error {
 	return nil
 }
 
-func validateContainerSubstituted(event map[string]interface{}) error {
+func validateContainerSubstituted(event map[string]interface{}, _ map[string]bool) error {
 	if err := requireName(event["container_type"], "container_type"); err != nil {
 		return err
 	}
@@ -68,7 +78,7 @@ func validateContainerSubstituted(event map[string]interface{}) error {
 	return requireName(replacement["id"], "replacement.id")
 }
 
-func validatePlacement(event map[string]interface{}) error {
+func validatePlacement(event map[string]interface{}, hulls map[string]bool) error {
 	placement, ok := event["placement"].(map[string]interface{})
 	if !ok {
 		return refuse("invalid_event", "a placement is a fixed-placement object")
@@ -82,8 +92,10 @@ func validatePlacement(event map[string]interface{}) error {
 	if err := requireName(placement["container_type"], "placement.container_type"); err != nil {
 		return err
 	}
-	if !pointshape.IsOrientation(placement["orientation"]) {
-		return refuse("invalid_event", "placement.orientation %s", pointshape.OrientationRule())
+	itemType, _ := placement["item_type"].(string)
+	if reason, detail := pointshape.OrientationRefusal(placement["orientation"], hulls[itemType],
+		"placement.orientation"); reason != "" {
+		return refuse("invalid_event", "%s", detail)
 	}
 	instance := interface{}(int64(1))
 	if given, present := placement["container_instance"]; present {
@@ -96,7 +108,17 @@ func validatePlacement(event map[string]interface{}) error {
 	if given, present := placement["position"]; present {
 		position = given
 	}
-	return pointshape.RequirePoint(position, "placement.position", "", invalidEvent)
+	if err := pointshape.RequirePoint(position, "placement.position", "", invalidEvent); err != nil {
+		return err
+	}
+	// Only its type is the event's to judge: whether it names this placement needs the
+	// request's unit, and is the engine's admission rule when the revision is solved.
+	if identifier, present := placement["placement_id"]; present && identifier != nil {
+		if _, ok := identifier.(string); !ok {
+			return refuse("invalid_event", "placement.placement_id is a string")
+		}
+	}
+	return nil
 }
 
 func invalidEvent(message, _ string) error { return refuse("invalid_event", "%s", message) }
@@ -121,9 +143,10 @@ func ApplyEvents(request, events interface{}) (map[string]interface{}, error) {
 		return nil, refuse("invalid_event", "events are a JSON array")
 	}
 	derived := copyObject(fields)
+	hulls := hullTypes(fields)
 	index := &placementIndex{}
 	for _, raw := range list {
-		event, err := requireShape(raw)
+		event, err := requireShape(raw, hulls)
 		if err != nil {
 			return nil, err
 		}
@@ -273,8 +296,11 @@ type placementIndex struct {
 	indexable bool
 }
 
+// withDefaultInstance is what makes two fixed entries one box: everything but placement_id,
+// which only restates the container and position, with the default instance spelled out.
 func withDefaultInstance(placement map[string]interface{}) map[string]interface{} {
 	keyed := copyObject(placement)
+	delete(keyed, "placement_id")
 	if _, present := keyed["container_instance"]; !present {
 		keyed["container_instance"] = int64(1)
 	}

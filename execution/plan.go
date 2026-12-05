@@ -205,7 +205,7 @@ func steps(containerIndex int, placements []interface{}, order []int, injected b
 	if !injected {
 		listed := make([]interface{}, len(placements))
 		for index, placement := range placements {
-			reference, err := PlacementReference(containerIndex, placement)
+			reference, err := stepReference(containerIndex, placement)
 			if err != nil {
 				return nil, err
 			}
@@ -219,13 +219,32 @@ func steps(containerIndex int, placements []interface{}, order []int, injected b
 	}
 	numbered := make([]interface{}, len(order))
 	for position, index := range order {
-		reference, err := PlacementReference(containerIndex, placements[index])
+		reference, err := stepReference(containerIndex, placements[index])
 		if err != nil {
 			return nil, err
 		}
 		numbered[position] = map[string]interface{}{"sequence": position + 1, "placement": reference}
 	}
 	return map[string]interface{}{"order": "loading", "steps": numbered}, nil
+}
+
+// stepReference is PlacementReference plus the result placement's placement_id, copied
+// rather than derived, when the result carries one. A canonical projection (a golden) has no
+// ids, so its plan keeps the bytes it always had; the locks read the id from here.
+func stepReference(containerIndex int, placement interface{}) (map[string]interface{}, error) {
+	reference, err := PlacementReference(containerIndex, placement)
+	if err != nil {
+		return nil, err
+	}
+	identifier, present := placement.(map[string]interface{})["placement_id"]
+	if !present {
+		return reference, nil
+	}
+	if text, ok := identifier.(string); !ok || text == "" {
+		return nil, planError("placement_id %s is not a non-empty string", jsonvalue.Repr(identifier))
+	}
+	reference["placement_id"] = identifier
+	return reference, nil
 }
 
 // isPermutation is sorted(order) == range(count). O(n log n).

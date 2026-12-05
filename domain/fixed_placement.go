@@ -12,6 +12,8 @@ type FixedPlacement struct {
 	position          Point
 	rotation          Rotation
 	containerInstance int64
+	// placementID optionally restates the id its result placement will carry; "" is absent.
+	placementID *string
 }
 
 // NewFixedPlacement is a placement as given; it never fails. Every rule on its fields
@@ -20,7 +22,22 @@ type FixedPlacement struct {
 // so no 1.x caller breaks.
 func NewFixedPlacement(itemID, containerID string, position Point, rotation Rotation,
 	containerInstance int64) (FixedPlacement, error) {
-	return FixedPlacement{itemID, containerID, position, rotation, containerInstance}, nil
+	return FixedPlacement{itemID, containerID, position, rotation, containerInstance, nil}, nil
+}
+
+// WithPlacementID is the same fixed placement restating the placement_id its result placement
+// will carry. The request refuses it unless it equals DerivedPlacementID, at its own pointer.
+func (f FixedPlacement) WithPlacementID(id string) FixedPlacement {
+	f.placementID = &id
+	return f
+}
+
+// PlacementID is the restated id, or nil when the placement states none.
+func (f FixedPlacement) PlacementID() *string { return copyString(f.placementID) }
+
+// DerivedPlacementID is the id the placement's result placement carries.
+func (f FixedPlacement) DerivedPlacementID() string {
+	return PlacementID(f.PackedContainerID(), f.position, f.itemID, f.rotation)
 }
 
 func (f FixedPlacement) ItemID() string           { return f.itemID }

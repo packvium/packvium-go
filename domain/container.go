@@ -49,6 +49,7 @@ type RateTable struct {
 	pricesMinor           []int64
 	minimumChargeMinor    int64
 	fuelSurchargePermille int64
+	currency              *string
 }
 
 // NewRateTable validates a rate card in the reference order.
@@ -69,8 +70,20 @@ func NewRateTable(weightBracketsG, pricesMinor []int64, minimumChargeMinor, fuel
 	case fuelSurchargePermille < 0:
 		return nil, refusal.New("below_minimum", "rate_table fuel_surcharge_permille cannot be negative")
 	}
-	return &RateTable{append([]int64(nil), weightBracketsG...), append([]int64(nil), pricesMinor...), minimumChargeMinor, fuelSurchargePermille}, nil
+	return &RateTable{append([]int64(nil), weightBracketsG...), append([]int64(nil), pricesMinor...), minimumChargeMinor,
+		fuelSurchargePermille, nil}, nil
 }
+
+// WithCurrency is the same rate card priced in an ISO 4217 currency. Where the table sits in
+// a request it must equal the request's currency, checked by Packer.PackWithCurrency.
+func (r *RateTable) WithCurrency(code string) *RateTable {
+	priced := *r
+	priced.currency = &code
+	return &priced
+}
+
+// Currency is the code the prices are in, or nil for the request's own.
+func (r *RateTable) Currency() *string { return copyString(r.currency) }
 
 func strictlyAscending(values []int64) bool {
 	for index := 1; index < len(values); index++ {
@@ -153,6 +166,12 @@ type ContainerSpec struct {
 	// MadeToMeasure cuts the container to measure on an on-demand box machine whose largest
 	// box is InnerDimensions. A packed result carries the fabricated box instead.
 	MadeToMeasure *MadeToMeasure
+	// PalletOverhangLimit lets a load pass this pallet's deck, InnerDimensions, by its length
+	// at each end and its width at each side; only the deck bears weight.
+	PalletOverhangLimit *OverhangLimit
+	// SideGussetDepth is a "gusseted_bag"'s side gusset depth G: its width girth is W + G.
+	// Required for that kind and refused for every other container.
+	SideGussetDepth *units.Length
 }
 
 // Container is one validated, immutable container type.
@@ -166,6 +185,8 @@ type Container struct {
 	// container, which a packed result carries instead.
 	preloaded []Placement
 	base      *Container
+	// deck is the weight-bearing deck inside a solving frame; only SolvingFrame sets it.
+	deck *Deck
 }
 
 // NewContainer validates a spec in the reference order.
@@ -185,6 +206,11 @@ func NewContainer(spec ContainerSpec) (*Container, error) {
 	}
 	sort.Strings(names)
 	frozen.AccessDirections = CanonicalDirections(spec.AccessDirections)
+	frozen.SideGussetDepth = copyLength(spec.SideGussetDepth)
+	if spec.PalletOverhangLimit != nil {
+		limit := *spec.PalletOverhangLimit
+		frozen.PalletOverhangLimit = &limit
+	}
 	return &Container{spec: frozen, tags: NewTagSet(spec.Tags), tagLimitNames: names}, nil
 }
 
@@ -195,6 +221,13 @@ func validateContainer(spec ContainerSpec) error {
 	}
 	if spec.DeformableBoundary != "" {
 		if err := requireBagFields(spec); err != nil {
+			return err
+		}
+	} else if spec.SideGussetDepth != nil {
+		return refusal.New("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag")
+	}
+	if spec.PalletOverhangLimit != nil {
+		if err := requirePalletFields(spec); err != nil {
 			return err
 		}
 	}
@@ -242,23 +275,67 @@ func validateContainer(spec ContainerSpec) error {
 // requireBagFields refuses the wall-anchored fields a bag has no walls, floor plan or chassis
 // for, in the reference's order.
 func requireBagFields(spec ContainerSpec) error {
-	if spec.DeformableBoundary != FlatBag {
+	if !containsString(DeformableBoundaryKinds, spec.DeformableBoundary) {
 		return refusal.New("not_allowed", "unknown deformable_boundary kind "+pyrepr.String(spec.DeformableBoundary))
 	}
-	refused := []struct {
-		name    string
-		present bool
-	}{
+	if err := requireGussetRule(spec); err != nil {
+		return err
+	}
+	return firstRefused("deformable_boundary", []namedPresence{
 		{"obstacles", len(spec.Obstacles) > 0}, {"axles", spec.Axles != nil},
 		{"access_directions", len(spec.AccessDirections) > 0}, {"max_stack_density", spec.MaxStackDensity != nil},
 		{"outer_dimensions", spec.OuterDimensions != nil}, {"void_fill_reserve_ratio", spec.VoidFillReserveRatio > 0},
-	}
-	for _, field := range refused {
+		{"pallet_overhang_limit", spec.PalletOverhangLimit != nil},
+	})
+}
+
+type namedPresence struct {
+	name    string
+	present bool
+}
+
+// firstRefused refuses the first present field as one that cannot sit beside owner.
+func firstRefused(owner string, fields []namedPresence) error {
+	for _, field := range fields {
 		if field.present {
-			return refusal.New("not_allowed", field.name+" cannot be combined with deformable_boundary")
+			return refusal.New("not_allowed", field.name+" cannot be combined with "+owner)
 		}
 	}
 	return nil
+}
+
+// requireGussetRule: a gusseted bag's side gusset is required, positive and no deeper than
+// the bag is wide, since a deeper fold would have no flat sheet left to fold from. A flat bag
+// takes none. O(1).
+func requireGussetRule(spec ContainerSpec) error {
+	gusseted := spec.DeformableBoundary == GussetedBag
+	if spec.SideGussetDepth == nil {
+		if gusseted {
+			return refusal.New("missing_field", "a gusseted_bag requires side_gusset_depth")
+		}
+		return nil
+	}
+	if !gusseted {
+		return refusal.New("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag")
+	}
+	depth := spec.SideGussetDepth.Ticks()
+	if depth <= 0 {
+		return refusal.New("invalid_value", "side_gusset_depth must be positive")
+	}
+	if depth > spec.InnerDimensions.Width().Ticks() {
+		return refusal.New("invalid_value", "side_gusset_depth exceeds inner_dimensions width")
+	}
+	return nil
+}
+
+// requirePalletFields refuses the fields a pallet with an overhang limit cannot carry: each
+// reads the declared frame or a wall the widened frame moves.
+func requirePalletFields(spec ContainerSpec) error {
+	return firstRefused("pallet_overhang_limit", []namedPresence{
+		{"obstacles", len(spec.Obstacles) > 0}, {"axles", spec.Axles != nil},
+		{"access_directions", len(spec.AccessDirections) > 0}, {"void_fill_reserve_ratio", spec.VoidFillReserveRatio > 0},
+		{"made_to_measure", spec.MadeToMeasure != nil},
+	})
 }
 
 func validateAxles(spec ContainerSpec) error {

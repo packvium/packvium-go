@@ -78,7 +78,10 @@ func resolve(t *testing.T, request map[string]interface{}, locks ...PlacementLoc
 	return resolved
 }
 
-func placed(result map[string]interface{}) map[address]bool { return placedAddresses(result) }
+func placed(result map[string]interface{}) map[address]bool {
+	byAddress, _ := placedAddresses(result)
+	return byAddress
+}
 
 func count(result map[string]interface{}) int {
 	total := 0

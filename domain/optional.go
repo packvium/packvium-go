@@ -74,12 +74,3 @@ func containsString(values []string, wanted string) bool {
 	}
 	return false
 }
-
-func rotationIndex(rotation Rotation) int {
-	for index, candidate := range AllRotations() {
-		if candidate == rotation {
-			return index
-		}
-	}
-	return -1
-}

@@ -2,31 +2,12 @@ package artifacts
 
 import (
 	"fmt"
-	"math/big"
 
 	"github.com/packvium/packvium-go/internal/jsonvalue"
-	"github.com/packvium/packvium-go/internal/pyrepr"
 )
 
 // repr quotes a decoded value in a message the way the reference's repr() does for scalars.
-func repr(value interface{}) string {
-	switch typed := value.(type) {
-	case nil:
-		return "None"
-	case bool:
-		if typed {
-			return "True"
-		}
-		return "False"
-	case string:
-		return pyrepr.String(typed)
-	case int, int64, *big.Int:
-		return fmt.Sprint(typed)
-	case float64:
-		return jsonvalue.FloatRepr(typed)
-	}
-	return fmt.Sprintf("%v", value)
-}
+func repr(value interface{}) string { return jsonvalue.Repr(value) }
 
 // typeName is the reference's type(value).__name__ for a decoded value.
 func typeName(value interface{}) string {

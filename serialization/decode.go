@@ -11,6 +11,7 @@ import (
 	"github.com/packvium/packvium-go/config"
 	"github.com/packvium/packvium-go/domain"
 	"github.com/packvium/packvium-go/hull"
+	"github.com/packvium/packvium-go/internal/pointshape"
 	objectrefusal "github.com/packvium/packvium-go/internal/refusal"
 	policyModule "github.com/packvium/packvium-go/policy"
 	"github.com/packvium/packvium-go/units"
@@ -28,6 +29,8 @@ type DecodedRequest struct {
 	CatalogVersionsUsed []interface{}
 	Policy              interface{}
 	FixedPlacements     []domain.FixedPlacement
+	// Currency is the request's ISO 4217 code, echoed by the result; nil when it declares none.
+	Currency *string
 	// rules is Policy compiled while decoding; nil for a request built by hand.
 	rules *policyModule.PolicyRuleSet
 }
@@ -114,7 +117,7 @@ func decodeChecked(request map[string]interface{}) (*DecodedRequest, error) {
 		}
 		decodedContainers = append(decodedContainers, container)
 	}
-	fixed, err := decodeFixedPlacements(request["fixed_placements"], unit)
+	fixed, err := decodeFixedPlacements(request["fixed_placements"], unit, pointshape.HullItemTypes(request["items"]))
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +129,7 @@ func decodeChecked(request map[string]interface{}) (*DecodedRequest, error) {
 		Config: packingConfig, Items: decodedItems, Containers: decodedContainers,
 		OutputLengthUnit: output.text("length_unit", units.OutputLengthUnit(unit)), OutputWeightUnit: output.text("weight_unit", weightUnit),
 		CatalogVersionsUsed: references, Policy: policy, FixedPlacements: fixed, rules: &rules,
+		Currency: optionalText(fields, "currency"),
 	}, nil
 }
 
@@ -602,7 +606,11 @@ func decodeRateTable(raw object) (*domain.RateTable, error) {
 	if err != nil {
 		return nil, err
 	}
-	return domain.NewRateTable(lists[0], lists[1], minimum, surcharge)
+	priced, err := domain.NewRateTable(lists[0], lists[1], minimum, surcharge)
+	if code := optionalText(table, "currency"); code != nil && err == nil {
+		priced = priced.WithCurrency(*code)
+	}
+	return priced, err
 }
 
 func decodeAxles(raw object, unit string) (*[2]domain.Axle, error) {
@@ -705,7 +713,28 @@ func decodeContainer(raw object, unit string) (*domain.Container, error) {
 		return nil, err
 	}
 	if boundary, ok := raw.get("deformable_boundary"); ok {
-		spec.DeformableBoundary = toText(boundary.(map[string]interface{})["kind"])
+		members := boundary.(map[string]interface{})
+		spec.DeformableBoundary = toText(members["kind"])
+		if depth := members["side_gusset_depth"]; depth != nil {
+			gusset, err := parseLength(depth, unit)
+			if err != nil {
+				return nil, err
+			}
+			spec.SideGussetDepth = &gusset
+		}
+	}
+	if value, ok := raw.get("pallet_overhang_limit"); ok {
+		members := value.(map[string]interface{})
+		length, err := parseLength(members["length"], unit)
+		if err != nil {
+			return nil, err
+		}
+		width, err := parseLength(members["width"], unit)
+		if err != nil {
+			return nil, err
+		}
+		limit := domain.NewOverhangLimit(length, width)
+		spec.PalletOverhangLimit = &limit
 	}
 	if spec.MadeToMeasure, err = decodeMadeToMeasure(raw, unit); err != nil {
 		return nil, err

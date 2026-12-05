@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/jsonvalue"
 )
 
@@ -265,6 +266,10 @@ func textOf(value interface{}) (string, error) {
 	case string:
 		return typed, nil
 	case int64:
+		// Beyond 2^53 - 1 JavaScript has already rounded the integer, so its decimal would differ.
+		if typed > canonicaljson.MaxExactMagnitude || typed < -canonicaljson.MaxExactMagnitude {
+			return "", refuse(CodeNumberOutOfRange, "%d is beyond what every engine holds exactly", typed)
+		}
 		return strconv.FormatInt(typed, 10), nil
 	}
 	return "", refuse(CodeInvalidValue, "a %s has no single rendering in a work order", typeName(value))
@@ -277,7 +282,7 @@ func ordinal(index interface{}) (string, error) {
 	if !ok {
 		return "", refuse(CodeInvalidValue, "container index %s is not an integer", repr(index))
 	}
-	return strconv.FormatInt(integer+1, 10), nil
+	return textOf(integer + 1)
 }
 
 // require reads only a document it knows how to read, and says so when it cannot.

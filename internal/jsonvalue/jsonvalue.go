@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/packvium/packvium-go/internal/pyrepr"
 )
 
 // Decode reads exactly one JSON document. Duplicate keys keep the last value, as in the
@@ -279,4 +281,47 @@ func FloatRepr(value float64) string {
 		return sign + digits + strings.Repeat("0", point-len(digits)) + ".0"
 	}
 	return sign + digits[:point] + "." + digits[point:]
+}
+
+// Text is the reference's str() of a JSON scalar.
+func Text(value interface{}) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case bool:
+		if typed {
+			return "True"
+		}
+		return "False"
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	case *big.Int:
+		return typed.String()
+	case float64:
+		return FloatRepr(typed)
+	case nil:
+		return "None"
+	}
+	encoded, _ := Canonical(value)
+	return encoded
+}
+
+// Repr quotes a decoded value in a message the way the reference's repr() does for scalars.
+func Repr(value interface{}) string {
+	switch typed := value.(type) {
+	case nil:
+		return "None"
+	case bool:
+		if typed {
+			return "True"
+		}
+		return "False"
+	case string:
+		return pyrepr.String(typed)
+	case int, int64, *big.Int:
+		return fmt.Sprint(typed)
+	case float64:
+		return FloatRepr(typed)
+	}
+	return fmt.Sprintf("%v", value)
 }

@@ -57,7 +57,10 @@ func enforcesContactRule(item domain.ItemInstance) bool {
 
 // Evaluate implements PlacementConstraint.
 func (s *SupportConstraint) Evaluate(context Context) Result {
-	if context.Point().Z() == 0 || !s.CanReject(context.Item()) {
+	if context.Point().Z() == 0 {
+		return s.onFloor(context)
+	}
+	if !s.CanReject(context.Item()) {
 		return Allow()
 	}
 	box := context.EnvelopeBox()
@@ -66,11 +69,27 @@ func (s *SupportConstraint) Evaluate(context Context) Result {
 	if failure := contactRuleFailure(context.Item(), box, supporters); failure != "" {
 		return Reject("ground_contact_violation", failure)
 	}
+	return s.ratioAndCentroid(context, box, supporters, support.ExactSupportingArea())
+}
+
+// onFloor is whole support unless the floor is a pallet deck: then the deck is the one
+// supporter, judged by the same ratio and centre-of-gravity rule. The ground contact rules
+// name supporting items, and the floor is none, so they do not apply. O(1).
+func (s *SupportConstraint) onFloor(context Context) Result {
+	deck := context.Container().Deck()
+	if deck == nil {
+		return Allow()
+	}
+	box := context.EnvelopeBox()
+	return s.ratioAndCentroid(context, box, []domain.Box{deck.AsBox()}, deck.ContactArea(box))
+}
+
+func (s *SupportConstraint) ratioAndCentroid(context Context, box domain.Box, supporters []domain.Box,
+	area domain.Area) Result {
 	required := s.required(context.Item())
 	if required <= 0 {
 		return Allow()
 	}
-	area := support.ExactSupportingArea()
 	baseArea := context.EnvelopeDimensions().ExactBaseArea()
 	if area.Cmp(baseArea.Scaled(ScaledRatio(required), SupportScale)) < 0 {
 		return Reject("insufficient_support", fmt.Sprintf("%s/%s < %s", area, baseArea, strconv.FormatFloat(required, 'f', 6, 64)))

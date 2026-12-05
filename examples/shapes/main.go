@@ -6,7 +6,9 @@
 //
 // By default an item is its box. Two opt-in shapes narrow that: a convex_hull item occupies
 // only the solid its vertices span, and a compressible item gives up part of its height
-// under the load resting on it. Both go through serialization.Pack, which answers in the
+// under the load resting on it. The last section is a container rather than an item: a bag
+// whose sides fold out (gusseted_bag) holds a thicker load than a flat one of the same width.
+// All of it goes through serialization.Pack, which answers in the
 // same JSON shape every engine returns, so everything read here is the cross-language
 // contract rather than a Go type.
 package main
@@ -15,6 +17,9 @@ import (
 	"fmt"
 	"log"
 
+	"strings"
+
+	"github.com/packvium/packvium-go/domain"
 	"github.com/packvium/packvium-go/serialization"
 )
 
@@ -124,4 +129,62 @@ func main() {
 	fmt.Println("\ncompressible -- a cushion that yields to the load above it")
 	load("brick 101 kg", 101)
 	load("brick 102 kg", 102)
+
+	// The two wedges above are mirror images of each other, so the six rotations a box knows
+	// -- each one a permutation of the axes -- can turn the lower wedge into the upper one.
+	// Two copies of the same wedge are a different problem: the second copy must be turned
+	// half a revolution about the vertical axis to meet the first along the diagonal, and
+	// that is a signed rotation, -L-W+H, which no permutation of the axes reaches.
+	//
+	// A convex_hull item may list all 24 proper rotations of a cube. The six legacy codes
+	// keep their names and stay the default list, so a request that names no signed code is
+	// answered exactly as before; a signed code on anything but a hull is refused.
+	var everyRotation []interface{}
+	for _, rotation := range domain.EveryRotation() {
+		everyRotation = append(everyRotation, string(rotation))
+	}
+	fmt.Println("\nconvex_hull -- two copies of one wedge")
+	summarise("six rotations", twoCopies(nil))
+	summarise("all 24 rotations", twoCopies(everyRotation))
+	fmt.Printf("  %-22s %s\n", "orientations used", orientations(twoCopies(everyRotation)))
+
+	// A flat bag (deformable_boundary.kind: flat_bag) is a pouch with no sides: whatever goes
+	// in pushes its two faces apart, and the bag's width pays for that thickness. Its rule is
+	// b + c <= W -- the load's width plus its thickness within the bag's flat width. A
+	// gusseted bag folds extra material into its sides, side_gusset_depth of it, so the same
+	// rule reads b + c <= W + G. Everything else about the bag is the flat bag's.
+	//
+	// The books are 100 mm wide and 20 mm thick, and the pouch is 150 mm wide. Flat, it holds
+	// 50 mm of thickness, so two books; a 25 mm gusset lets it hold 75 mm, so three.
+	fmt.Println("\ndeformable_boundary -- one pouch, flat and gusseted")
+	summarise("flat_bag", pouch(object{"kind": "flat_bag"}))
+	summarise("gusseted_bag, 25 mm", pouch(object{"kind": "gusseted_bag", "side_gusset_depth": "25"}))
+}
+
+// twoCopies is two copies of the lower wedge in one crate, with rotations listed when given.
+func twoCopies(rotations []interface{}) object {
+	item := wedge("wedge", lowerWedge)
+	item["quantity"] = int64(2)
+	if rotations != nil {
+		item["allowed_rotations"] = rotations
+	}
+	return object{"items": []interface{}{item}, "containers": crate("100", "100", "100")}
+}
+
+// orientations lists the orientation of every placement, in result order.
+func orientations(request object) string {
+	var used []string
+	for _, container := range pack(request)["containers"].([]interface{}) {
+		for _, placement := range container.(object)["placements"].([]interface{}) {
+			used = append(used, placement.(object)["orientation"].(string))
+		}
+	}
+	return strings.Join(used, ", ")
+}
+
+func pouch(boundary object) object {
+	book := object{"id": "book", "quantity": int64(4), "weight": "300 g", "allowed_rotations": []interface{}{"LWH"},
+		"dimensions": object{"length": "200", "width": "100", "height": "20"}}
+	return object{"items": []interface{}{book}, "containers": []interface{}{object{"id": "pouch", "quantity": int64(1),
+		"deformable_boundary": boundary, "inner_dimensions": object{"length": "300", "width": "150", "height": "100"}}}}
 }

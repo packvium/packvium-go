@@ -11,8 +11,8 @@
 ==============================================================================
 2. What happened on the dock, recorded against that plan
 ==============================================================================
-  revision 1, parent sha256:539d126945f30b8e...
-  approved artifact sha256:cae2ab8f75928340..., replay exact
+  revision 1, parent sha256:fd4ff9ce78fb104d...
+  approved artifact sha256:1c5c7ae4251efdcc..., replay exact
   slabs still to pack: 1
   fixed placements:    1
 
@@ -41,3 +41,21 @@
   An edited request no longer equals what its parent's request and its own events
   produce, and any later revision would stop naming it as a parent. An event that
   contradicts the request is refused by name rather than applied as a best guess.
+
+==============================================================================
+5. A box cut to measure is already cut: the replan stocks it
+==============================================================================
+  cut with no reserve:    210 x 110 x 110 mm
+  cut with a 25% reserve: 210 x 210 x 110 mm, 221 minor units
+  container machine: quantity 2, cut to measure
+  container machine@1#1: quantity 1, stock, cost 221
+  the cube is locked in:       machine@1#1
+  audit without the artifact:  artifact_required
+  audit with it:               no issues
+
+  A cube locked in a box the machine already cut cannot ask for a new cut: the box
+  exists. The derived request turns it into a stock container named
+  `<type>@<revision>#<instance>`, at the size, price and tare the approved artifact
+  records, takes it from the machine's quantity, and fixes the cube inside it. New
+  boxes are still cut to measure. The size comes from the artifact, so the chain can
+  only be checked with it; without it the audit says `artifact_required`.

@@ -223,7 +223,11 @@ func TestTheBuilderImportsNoSolverValidatorOrClock(t *testing.T) {
 	const module = "github.com/packvium/packvium-go/"
 	allowed := map[string]bool{module + "artifacts": true, module + "execution": true,
 		module + "internal/canonicaljson": true, module + "internal/jsonvalue": true,
-		module + "internal/pyrepr": true, module + "internal/pointshape": true}
+		module + "internal/pyrepr": true, module + "internal/pointshape": true,
+		// A stocked cut box is priced and measured as the domain prices and measures it.
+		module + "internal/orientation": true, module + "internal/measure": true, module + "internal/refusal": true,
+		module + "units": true, module + "domain": true, module + "hull": true, module + "compression": true,
+		module + "internal/ints": true, module + "internal/wide": true}
 	forbidden := map[string]bool{"time": true, "math/rand": true, "net/http": true}
 	visited := map[string]bool{}
 	pending := []string{module + "revisions"}

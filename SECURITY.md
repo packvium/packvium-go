@@ -31,7 +31,8 @@ The realistic risks are therefore about untrusted **input**:
   from untrusted callers, set `time_limit_ms` and an `effort_budget`, cap item quantities and
   container inventory, and run the call where you can bound memory. The deadline is honoured
   by the search, but a single enormous request can still allocate a lot before the first
-  check.
+  check. `nested.PackWithBeam` multiplies the work of a nested pack by up to its width times
+  one more than the containers a level offers, so bound the width you accept.
 - **Integer magnitude.** Dimensions and weights become exact 64-bit integer ticks (16 000 per
   millimetre). A length past 2^53 - 1 ticks, a box enclosing more than 10^30 cubic ticks, and
   a weight or total request weight past 2^63 - 1 ticks are refused before any packing starts,

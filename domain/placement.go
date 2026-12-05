@@ -46,6 +46,13 @@ func (p Placement) WithSupportRatio(ratio float64) Placement {
 	return p
 }
 
+// Shifted is the same placement moved by (dx, dy) across the floor, its envelope with it.
+func (p Placement) Shifted(dx, dy int64) Placement {
+	p.position = Point{p.position.x + dx, p.position.y + dy, p.position.z}
+	p.envelopeOrigin = Point{p.envelopeOrigin.x + dx, p.envelopeOrigin.y + dy, p.envelopeOrigin.z}
+	return p
+}
+
 func (p Placement) Instance() ItemInstance         { return p.instance }
 func (p Placement) Position() Point                { return p.position }
 func (p Placement) Rotation() Rotation             { return p.rotation }

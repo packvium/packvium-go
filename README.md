@@ -8,8 +8,8 @@ It accepts the same requests as every Packvium engine. Python, PHP, Java, .NET a
 The reference engine is the Python package, `packvium`; every release of this module is
 checked against its results byte for byte.
 
-> **Version 1.9.0.** This release corresponds to Packvium 1.9.0 in the other languages, and
-> it was checked against the 1.9.0 conformance corpus: every packing request, every commerce case, the
+> **Version 1.10.0.** This release corresponds to Packvium 1.10.0 in the other languages, and
+> it was checked against the 1.10.0 conformance corpus: every packing request, every commerce case, the
 > execution plan and operational artifact of every expected result, every structured request
 > error, every plan-revision case and every result-validation case. Field names, status codes and the objective vector stay
 > the same for all of 1.x.
@@ -23,6 +23,9 @@ checked against its results byte for byte.
 - [Constraints and objectives](#constraints-and-objectives)
 - [The optimality bound and gap](#the-optimality-bound-and-gap)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
+- [Pallet overhang, gusseted bags and currency](#pallet-overhang-gusseted-bags-and-currency)
+- [Placement ids and rotations](#placement-ids-and-rotations)
+- [Nested packing](#nested-packing)
 - [Commerce](#commerce)
 - [Execution plans](#execution-plans)
 - [Operator locks](#operator-locks)
@@ -41,7 +44,7 @@ checked against its results byte for byte.
 ## Install
 
 ```bash
-go get github.com/packvium/packvium-go@v1.9.0
+go get github.com/packvium/packvium-go@v1.10.0
 ```
 
 Go 1.13 or newer. The module is checked on a real Go 1.13 toolchain, so projects that
@@ -169,7 +172,9 @@ runs on defaults. When several keys are unknown, the first in code point order i
 part of the request. Every closed vocabulary of the schema is checked the same way: an unknown
 `objective`, `configuration.solvers` name, output or dimensional-weight unit code,
 `allowed_rotations` code, `shape_type`, `ground_contact_rule` or `access_directions` wall is
-`not_allowed` with its pointer. `keep_upright`, `stackable`, `must_be_on_floor` and
+`not_allowed` with its pointer. `units` is closed as well: a key other than `length` is
+`not_allowed` at `/units/<key>`, so `{"length": "cm", "weight": "kg"}` is refused rather than
+read with bare weights in grams. `keep_upright`, `stackable`, `must_be_on_floor` and
 `configuration.require_placement_coordinates` take only `true`, `false` or `null`: anything
 else, `"no"` or `0` included, is `wrong_type`, `must be a boolean`, at its pointer. `units` must
 be an object, and a `units.length` outside its list is `invalid_unit`; `null` for
@@ -226,8 +231,9 @@ container instance is below 1.
 [`examples/errors`](examples/errors) turns each kind into the response a web handler
 would send.
 
-A request that sets a field no engine implements yet (`container.pallet_overhang_limit`) is
-refused with `unsupported_feature` rather than answered as though the field were absent.
+Every field the schema names is implemented; a combination of fields with no defined meaning
+(`pallet_overhang_limit` beside `axles`, say) is refused with `unsupported_feature` rather than
+answered as though one of them were absent.
 Numbers decoded by `encoding/json` are `float64`, which cannot hold integers above 2^53
 exactly; quantities, dimensions and weights in a request are small or written as strings,
 and the `cmd/packvium` program decodes every integer exactly.
@@ -299,8 +305,8 @@ An item left out because no container of a fitting type is left reports
 
 ## The optimality bound and gap
 
-Under the `default` and `lowest_cost` objectives every result, and every entry in
-`alternatives`, states how far its score can be from the best any packing of the request
+Under the `default`, `lowest_cost`, `maximum_value`, `open_dimension_height` and
+`maximum_volume` objectives every result, and every entry in `alternatives`, states how far its score can be from the best any packing of the request
 could reach. The bound is computed once per pack from the request alone (every item,
 fixed placements included, and every container type), before any solver runs, so whether a
 result carries one never depends on the solver that won or on the clock.
@@ -315,7 +321,12 @@ result carries one never depends on the solver that won or on the clock.
 - A complete result whose score attains the bound on every position has no gap: it is
   `status: optimal` with `optimality.code: proven_optimal`, and nothing else is. Exhausting
   `exact_small` no longer makes a result `optimal` on its own.
-- The fields are withheld, and the request is still answered, for any other objective, a
+- Each objective reads the bound in its own score order. `maximum_value` adds the least value
+  any packing leaving that many items behind must forgo, `open_dimension_height` the least
+  summed stack height, and `maximum_volume` the least unpacked share of the requested volume;
+  each is computed in O(t log t + c) for t item types and c container types.
+- The fields are withheld, and the request is still answered, for the two weight-priced
+  objectives (`shipping_cost`, `lowest_landed_cost`), a
   custom solution scorer (`packer.NewWith`), a made-to-measure container, or a request whose
   sums pass the declared ceiling. An absent `lower_bound` makes no claim either way.
 
@@ -370,8 +381,11 @@ cutter, err := domain.NewContainer(domain.ContainerSpec{ID: "machine", CostMinor
 The packed container is the box that ships: its `InnerDimensions`, `OuterDimensions`,
 `CostMinor` and `TareWeight` are the fabricated box's, every objective prices it, and
 `AchievedDimensions()` is the extent of its contents before it was rounded onto the machine
-grid. A JSON request that gives such a container axles, obstacles or a void-fill reserve, or
-fixes a placement in it, is refused as an unsupported feature.
+grid. A void-fill reserve is kept: when the tight box would leave less empty than
+`void_fill_reserve_ratio` asks, the machine cuts the next size up that keeps it, so the box is
+larger only when it has to be. A JSON request that gives such a container axles or obstacles,
+or fixes a placement in it, is refused as an unsupported feature; a plan revision turns a box
+already cut into stock instead (see [plan revisions](#fixed-placements-and-plan-revisions)).
 
 A **flat bag** reads `InnerDimensions` as a poly mailer's flat length, flat width and largest
 filled thickness, and admits a packing only when length plus thickness and width plus
@@ -397,6 +411,95 @@ In a JSON request these are `container.made_to_measure`, `container.deformable_b
 {"kind": "flat_bag"}`, `item.stacking_group` and `item.accepts_stacking_groups`, and the
 result's containers carry `achieved_dimensions` and `made_to_measure.{cost_minor,
 tare_weight}`.
+
+## Pallet overhang, gusseted bags and currency
+
+A pallet may carry a load that passes its deck. `container.pallet_overhang_limit` (in Go,
+`ContainerSpec.PalletOverhangLimit` from `domain.NewOverhangLimit`) is how far the load may
+pass each end along the length and each side along the width. Only the deck bears weight: a
+box on the floor is supported by its overlap with the deck, held to `minimum_support_ratio`
+and the centre-of-gravity rule like any supporter. A load the deck holds is never overhung;
+one that needs the room is centred, so it overhangs as little as it can. The packed pallet
+reports `achieved_dimensions`, and is billed, and handed up to the next nesting level, at the
+larger of its declared footprint and that size. Positions are written in the frame of the
+overhang zone, so the deck starts at the limit and no coordinate is negative. A pallet with
+an overhang limit cannot also have access directions, axles, obstacles, a void-fill reserve,
+a cut-to-measure box or an item with a `stop_index`; those are `unsupported_feature`.
+
+A **gusseted bag**, `deformable_boundary: {"kind": "gusseted_bag", "side_gusset_depth": G}`,
+is a flat bag whose sides fold out: its width rule reads `b + c <= W + G` instead of
+`b + c <= W`, and everything else is the flat bag's. In Go it is
+`DeformableBoundary: domain.GussetedBag` with `SideGussetDepth`.
+
+A request may declare its **currency**, an ISO 4217 code such as `"EUR"`, and so may each
+`rate_table`. The result and every alternative echo it as `currency`; it is never scored and
+never converted. A rate table priced in another currency than the request, or one that states
+a currency the request does not declare, is refused rather than added up. In Go,
+`Packer.PackWithCurrency` takes it and `RateTable.WithCurrency` prices a table.
+
+```go
+mm := units.TicksPerMM
+overhang := domain.NewOverhangLimit(units.MustLength(50*mm), units.MustLength(50*mm))
+pallet, err := domain.NewContainer(domain.ContainerSpec{ID: "pallet",
+	InnerDimensions: domain.MustDimensions(1200*mm, 800*mm, 1500*mm), PalletOverhangLimit: &overhang})
+if err != nil {
+	log.Fatal(err)
+}
+// panel: two upright 1260 x 400 x 300 mm panels, 60 mm longer than the deck.
+currency := "EUR"
+result, err := packer.New(cfg, nil).PackWithCurrency([]*domain.Item{panel}, []*domain.Container{pallet}, nil, &currency)
+if err != nil {
+	log.Fatal(err)
+}
+packed := result.Containers[0]
+fmt.Println(*result.Currency, packed.AchievedDimensions().Length().Ticks()/mm) // EUR 1260
+for _, placement := range packed.Placements() {
+	fmt.Println(placement.PlacementID(packed.ID())) // ["pallet#1",320000,800000,0,"panel","LWH"] ...
+}
+```
+
+The panels overhang 30 mm at each end, so the pallet is billed 1260 mm long.
+[`examples/constraints`](examples/constraints) loads a pallet that needs its overhang and
+one that does not; [`examples/shapes`](examples/shapes) fills a flat and a gusseted pouch.
+
+## Placement ids and rotations
+
+Every placement in a result carries `placement_id`, the canonical JSON of `[container id, x,
+y, z, item type, orientation]` with the position in ticks: unique within a result, and the
+same in every engine. `Placement.PlacementID(containerID)` and `domain.PlacementID` compute
+it. A fixed placement, a revision event and an execution-plan step may quote it; a quoted id
+must name exactly the box its other fields describe, or the request is refused with
+`invalid_fixed_placement` at the id's pointer. Packed containers are numbered per type,
+`pallet#1`, `pallet#2`, `box#1`, so an id does not depend on the order of other types.
+
+A `convex_hull` item may list any of the 24 proper rotations of a cube in
+`allowed_rotations`: the six legacy codes keep their names and stay the default, and 18
+signed codes spell each axis's sign, so `-L-W+H` is the half turn about the vertical that
+lets two copies of one wedge meet along its diagonal. `domain.EveryRotation()` lists all 24 in
+table order, the order every tie between rotations is broken by. A signed code on anything
+but a hull is refused, and so is an item whose rotation list is empty once `keep_upright` has
+kept only the upright codes.
+
+## Nested packing
+
+Package `nested` packs level by level: what one level packs becomes the items of the next,
+so units go into cartons and cartons onto pallets in one call. `nested.Pack` keeps the best
+carton set at each level and hands it up. `nested.PackWithBeam(items, levels, k)` carries the
+k best instead and keeps the chain whose outermost level scores best, so a dearer carton set
+can win when the pallet built from it wastes less space; a width of 1 is `nested.Pack`,
+answer for answer, and a width below 1 is `nested.ErrBeamWidth`. It costs at most
+L * k * (T + 1) level packs for L levels offering at most T containers each.
+
+```go
+chain, err := nested.PackWithBeam(items, levels, 3)
+if err != nil {
+	log.Fatal(err)
+}
+cartons, pallet := chain.Levels[0], chain.Levels[1]
+fmt.Println(len(cartons.Containers), pallet.Score)
+```
+
+[`examples/nested`](examples/nested) compares widths 1 and 3 on the same order.
 
 ## Commerce
 
@@ -469,7 +572,10 @@ answer, with any item it could not place listed with its usual reason. A lock se
 space, or an item type the request does not contain) is a `*locks.LockSetError`, returned
 before any solve. The third argument keeps your own extensions; the request's `policy` rules
 still apply. `locks.NewPlacementLock(containerIndex, itemType, orientation, position)` builds
-a lock by hand.
+a lock by hand, and `locks.NewPlacementLockWithID` one that also names its `placement_id`.
+Every plan step carries the placement's `placement_id`, `LocksFromPlan` reads it, and a lock
+that names one is resolved by it: the container index, a container's position in the
+result's emitted order, is not part of the contract.
 
 ## Operational artifacts
 
@@ -497,7 +603,8 @@ A refusal is an `*artifacts.Error` whose `Code` is one of a closed set every eng
 `invalid_request`, `invalid_result`, `invalid_plan_input`, `mixed_units`,
 `number_out_of_range`, `invalid_string`, `invalid_value`, `unknown_format` and
 `invalid_json`. Numbers beyond 2^53 - 1 are refused, because JavaScript would already hold
-a different one. `artifacts.Parse` and `artifacts.FromJSON` read JSON text with integers kept
+a different one, and an export refuses such a number with `number_out_of_range` rather than
+clamping it. `artifacts.Parse` and `artifacts.FromJSON` read JSON text with integers kept
 exact; decode with them rather than with `encoding/json` alone, which turns an escaped lone
 surrogate (`"\ud800"`) into U+FFFD where the other engines refuse it. Exports read the
 artifact through its canonical bytes, so a `float64` `1.0` prints as the `1` every other
@@ -520,8 +627,16 @@ It also recomputes the request's lower bound with its own copy of the formulas a
 `optimality_bound_mismatch`, `optimality_gap_mismatch`, `score_below_bound` and
 `unproven_optimality_claim`; `status: optimal` is accepted only for a complete result that
 attains the bound, and a result without `lower_bound` stays valid. A boolean field holding
-anything but `true`, `false` or `null`, a `units` that is not an object and an unknown
-`units.length` are `contract` refusals naming the field; `null` reads as the default.
+anything but `true`, `false` or `null`, a `units` that is not an object or holds a key other
+than `length`, and an unknown `units.length` are `contract` refusals naming the field; `null`
+reads as the default.
+
+Every placement must carry its `placement_id`, recomputed from the placement, and no two may
+share one, so a result produced before 1.10 now has `placement_id_mismatch`: re-pack it, or
+judge it with the validator of its own release. The validator also checks the result's
+`currency` against the request's (`currency_mismatch`), signed rotations on hulls, a pallet's
+deck support and achieved size, a made-to-measure box cut larger to keep its reserve, and a
+gusseted bag's girth.
 
 Support and load are checked as every engine applies them. Under a `minimum_support_ratio`
 above 0, an item resting on at most half its base must keep its base centroid inside the
@@ -570,7 +685,12 @@ Package `revisions` records what changed against an approved plan as
 artifact it replaced by SHA-256 over RFC 8785 bytes, records the events observed against
 that artifact (`item_missing`, `container_substituted`, `placement_locked`,
 `placement_verified`) and carries the request they produce. The replan is an ordinary solve of
-that request; locks and verified placements become fixed placements.
+that request; locks and verified placements become fixed placements. A box cut to measure
+for the approved plan already exists, so a placement locked in one does not ask for a new
+cut: the derived request turns it into a stock container `<type>@<revision>#<instance>` at
+the size, price and tare the approved artifact records, takes it from the machine's quantity
+and fixes the item inside it (`revisions.StockCutBoxes`). Checking such a revision needs its
+artifact, so `VerifyRevisionChain` without it reports `artifact_required`.
 
 ```go
 root, err := revisions.RootRevision(request)
@@ -674,8 +794,8 @@ output uses the notation shared by every Packvium language.
 | [`constraints`](examples/constraints) | Upright-only, floor-only, top-load limits and tags, and how to read why an item was refused. | `go run ./examples/constraints` |
 | [`units`](examples/units) | Why there are no floats: fractional inches, exact ticks, and a refusal caused by a single tick. | `go run ./examples/units` |
 | [`serialization`](examples/serialization) | The JSON contract, and which mistakes are refused and which are ignored. | `go run ./examples/serialization` |
-| [`shapes`](examples/shapes) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, and a cushion that compresses until the crush limit refuses it. | `go run ./examples/shapes` |
-| [`nested`](examples/nested) | Units go into cartons and cartons go onto a pallet, in one call. | `go run ./examples/nested` |
+| [`shapes`](examples/shapes) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, two copies of one wedge under a signed rotation, a cushion that compresses until the crush limit refuses it, and a flat and a gusseted pouch. | `go run ./examples/shapes` |
+| [`nested`](examples/nested) | Units go into cartons and cartons go onto a pallet, in one call, greedily and with a beam across levels. | `go run ./examples/nested` |
 | [`extensions`](examples/extensions) | Custom placement rules, item orders and candidate scorers plugged into the solver. | `go run ./examples/extensions` |
 | [`commerce`](examples/commerce) | Rate a shipment, apply an eligibility rule and pin a catalog version. | `go run ./examples/commerce` |
 | [`artifacts`](examples/artifacts) | Hand a result to a warehouse system: one document with geometry and provenance, a CSV, a printable work order. | `go run ./examples/artifacts` |
@@ -746,8 +866,8 @@ places, none of which shows up in the conformance corpus:
 
 ## Versions and milestones
 
-The module's versions follow the Packvium releases: 1.9.0 here answers every request the way
-Packvium 1.9.0 does in the other languages. Within 1.x, field names, status codes and the
+The module's versions follow the Packvium releases: 1.10.0 here answers every request the way
+Packvium 1.10.0 does in the other languages. Within 1.x, field names, status codes and the
 objective vector do not change. What each release added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Testing

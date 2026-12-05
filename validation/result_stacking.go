@@ -116,6 +116,40 @@ func sortedIndices(set map[int]bool) []int {
 	return keys
 }
 
+// checkDeckSupport: a floor placement on a pallet rests on its overlap with the deck alone,
+// judged by the ratio and centre-of-gravity rule a supporting item would be. O(p).
+func checkDeckSupport(entries []*placementEntry, deck *[4]*big.Int, globalSupport *big.Rat, issues *[]ResultIssue) {
+	x, y, length, width := deck[0], deck[1], deck[2], deck[3]
+	surface := newCuboid(x, y, bi(-1), length, width, bi(1))
+	for _, entry := range entries {
+		envelope, spec := entry.envelope, entry.spec
+		if spec == nil || envelope.z.Sign() != 0 {
+			continue
+		}
+		required := globalSupport
+		if globalSupport.Cmp(spec.minimumSupportRatio) < 0 {
+			required = spec.minimumSupportRatio
+		}
+		if required.Sign() <= 0 {
+			continue
+		}
+		dx := sub(minInt(envelope.x2, add(x, length)), maxInt(envelope.x, x))
+		dy := sub(minInt(envelope.y2, add(y, width)), maxInt(envelope.y, y))
+		area := bi(0)
+		if dx.Sign() > 0 && dy.Sign() > 0 {
+			area = mul(dx, dy)
+		}
+		itemID := pyStr(entry.id)
+		needed := floorQuo(mul(envelope.baseArea, bi(ratioPPM(required))), bi(scoreScale))
+		if area.Cmp(needed) < 0 {
+			*issues = append(*issues, ResultIssue{"insufficient_support", itemID + ": " +
+				fixed6(ratFloat(fraction(area, envelope.baseArea))) + " < " + fixed6(ratFloat(required)) + " on the deck"})
+		} else if mul(area, bi(2)).Cmp(envelope.baseArea) <= 0 && !centroidSupported(envelope, []cuboid{surface}) {
+			*issues = append(*issues, ResultIssue{"centre_of_gravity_unsupported", itemID + ": centroid outside the deck"})
+		}
+	}
+}
+
 func checkSupportAndLoad(entries []*placementEntry, supporters [][]supportEdge, directAbove []map[int]bool,
 	globalSupport *big.Rat, issues *[]ResultIssue) {
 	for index, entry := range entries {
@@ -487,7 +521,9 @@ func occupiedVolume(envelope cuboid, placement interface{}, spec *itemSpec, load
 		return mul(footprint, compressedHeight(height, footprint, spec, load))
 	}
 	if spec != nil && spec.isConvexHull() && spec.hullVertices != nil {
-		return hullVolume(rotateHull(spec.hullVertices, axesOf(text(member(placement, "orientation"), "orientation"))))
+		// A proper rotation keeps the volume, so the authored vertices answer for every
+		// orientation.
+		return hullVolume(spec.hullVertices)
 	}
 	solid, exact := placedSolid(envelope, placement, spec)
 	if !exact {
@@ -506,15 +542,17 @@ func placedHull(envelope cuboid, placement interface{}, spec *itemSpec) []vertex
 // placedSolid is the exact hull when the request allows it and the reported box matches,
 // otherwise the envelope's corners; exact says which.
 func placedSolid(envelope cuboid, placement interface{}, spec *itemSpec) ([]vertex, bool) {
-	if spec == nil || spec.hullVertices == nil || !spec.isConvexHull() || spec.stopIndex != nil {
+	if spec == nil || spec.hullVertices == nil || !spec.isConvexHull() || spec.stopIndex != nil ||
+		!isRotation(member(placement, "orientation")) {
 		return envelope.vertices(), false
 	}
-	axes := axesOf(text(member(placement, "orientation"), "orientation"))
+	rotation := rotationOf(member(placement, "orientation").(string))
+	axes := rotation.axes
 	if envelope.length.Cmp(spec.dimensions[axes[0]]) != 0 || envelope.width.Cmp(spec.dimensions[axes[1]]) != 0 ||
 		envelope.height.Cmp(spec.dimensions[axes[2]]) != 0 {
 		return envelope.vertices(), false
 	}
-	local := rotateHull(spec.hullVertices, axes)
+	local := rotateHull(spec.hullVertices, rotation)
 	solid := make([]vertex, len(local))
 	for index, point := range local {
 		solid[index] = vertex{add(envelope.x, point[0]), add(envelope.y, point[1]), add(envelope.z, point[2])}

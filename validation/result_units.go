@@ -50,6 +50,9 @@ func requestLengthUnit(request interface{}) string {
 	if !isDict(units) {
 		panic(contractRefusal("units must be an object"))
 	}
+	if unknown := unknownUnitKeys(units.(*jsonObject)); len(unknown) > 0 {
+		panic(contractRefusal("units." + unknown[0] + " is not a known field"))
+	}
 	length := get(units, "length", nil)
 	if length == nil {
 		return "mm"
@@ -63,6 +66,19 @@ func requestLengthUnit(request interface{}) string {
 		panic(contractRefusal("units.length must be one of mm, cm, m, in, ft"))
 	}
 	return unit
+}
+
+// unknownUnitKeys are the units keys other than length, in code-point order: the block is
+// closed.
+func unknownUnitKeys(units *jsonObject) []string {
+	var unknown []string
+	for _, key := range units.keys {
+		if key != "length" {
+			unknown = append(unknown, key)
+		}
+	}
+	sort.Strings(unknown)
+	return unknown
 }
 
 // asciiLower lowers ASCII letters only, as the engines read a unit code.

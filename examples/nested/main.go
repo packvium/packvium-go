@@ -12,13 +12,15 @@
 //
 // The levels stay independent on purpose. Level two does not reach back and repack level
 // one to get a better pallet, because that would make the carton contents depend on the
-// pallet, and a carton you already taped shut cannot be repacked. If you want that
-// trade-off explored, run the packer yourself with different carton sets and compare.
+// pallet, and a carton you already taped shut cannot be repacked. To explore that
+// trade-off, nested.PackWithBeam(items, levels, 3) carries the three best carton sets up a
+// level and keeps the one whose pallet scores best.
 package main
 
 import (
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/packvium/packvium-go/config"
 	"github.com/packvium/packvium-go/domain"
@@ -66,6 +68,26 @@ func main() {
 	cartons := len(outcome.Levels[0].Containers)
 	pallets := len(outcome.Levels[len(outcome.Levels)-1].Containers)
 	fmt.Printf("%d carton(s) travelling on %d pallet(s)\n", cartons, pallets)
+
+	// The run above is greedy: level one keeps its own best carton set and level two packs
+	// whatever it was handed. A beam width of K carries the K best carton sets up instead,
+	// and the pallet's score -- the outermost level's -- picks the winner. A width of 1 is
+	// the greedy chain, answer for answer.
+	fmt.Println()
+	for _, width := range []int{1, 3} {
+		chain, err := nested.PackWithBeam(items, levels, width)
+		check(err)
+		cartonLevel, palletLevel := chain.Levels[0], chain.Levels[1]
+		used := make([]string, len(cartonLevel.Containers))
+		for index, packed := range cartonLevel.Containers {
+			used[index] = packed.Container().ID()
+		}
+		fmt.Printf("level_beam_width=%d: cartons %s (cost %d), pallet unused volume %d ppm\n",
+			width, strings.Join(used, ", "), cartonLevel.Score[2], palletLevel.Score[3])
+	}
+	// Under a width of 3 the carton level is dearer on its own -- two large boxes instead of
+	// a large and a small one -- and it wins anyway, because the pallet built from those
+	// cartons wastes less space. That is the trade the greedy chain cannot see.
 }
 
 func item(id string, size domain.Dimensions, mass string, quantity int64) *domain.Item {

@@ -17,10 +17,10 @@ type UnsupportedFields struct {
 	ShapeTypes    []string
 }
 
-// CurrentlyUnsupported is what this engine still refuses. container.pallet_overhang_limit is
-// reserved by the 1.1.0 contract and refused by every engine until one implements it: a field
-// a caller can set and the solver ignores is worse than a refusal.
-var CurrentlyUnsupported = UnsupportedFields{Container: []string{"pallet_overhang_limit"}}
+// CurrentlyUnsupported is what this engine still refuses by field: nothing, since
+// container.pallet_overhang_limit, reserved by the 1.1.0 contract, is implemented. The
+// combinations no engine answers are refused whatever this holds.
+var CurrentlyUnsupported = UnsupportedFields{}
 
 // Empty reports whether the engine refuses nothing.
 func (u UnsupportedFields) Empty() bool {
@@ -61,6 +61,9 @@ func RejectUnsupported(request map[string]interface{}, unsupported UnsupportedFi
 	for _, combination := range madeToMeasureCombinations(request) {
 		found[combination] = true
 	}
+	for _, combination := range palletOverhangCombinations(request) {
+		found[combination] = true
+	}
 	if len(found) == 0 {
 		return nil
 	}
@@ -73,8 +76,9 @@ func RejectUnsupported(request map[string]interface{}, unsupported UnsupportedFi
 		"the request was rejected instead of silently ignoring public fields", strings.Join(names, ", "))}
 }
 
-// madeToMeasureCombinations are the made-to-measure combinations 1.6 refuses. Each reads a
-// container dimension or position the fabricated box does not keep. Checked on the raw request, before any request error.
+// madeToMeasureCombinations are the made-to-measure combinations still refused. Each reads a
+// container dimension or position the fabricated box does not keep; a void-fill reserve is
+// kept since 1.10, cut larger when the tight box would break it. Checked on the raw request, before any request error.
 // O(containers + fixed placements).
 func madeToMeasureCombinations(request map[string]interface{}) []string {
 	var found []string
@@ -94,9 +98,6 @@ func madeToMeasureCombinations(request map[string]interface{}) []string {
 		if obstacles, ok := container["obstacles"].([]interface{}); ok && len(obstacles) > 0 {
 			found = append(found, "container.made_to_measure+obstacles")
 		}
-		if positiveNumber(container["void_fill_reserve_ratio"]) {
-			found = append(found, "container.made_to_measure+void_fill_reserve_ratio")
-		}
 	}
 	fixed, _ := request["fixed_placements"].([]interface{})
 	if len(measured) == 0 {
@@ -109,6 +110,48 @@ func madeToMeasureCombinations(request map[string]interface{}) []string {
 		}
 		if containerType, ok := placement["container_type"].(string); ok && measured[containerType] {
 			return append(found, "fixed_placements+container.made_to_measure")
+		}
+	}
+	return found
+}
+
+// palletOverhangCombinations are the combinations a pallet with an overhang limit refuses.
+// Obstacles and axles are positioned in the declared frame the widened frame moves; doors and
+// route corridors would need a wall the overhang crosses; a reserve is a share of a volume the
+// limit leaves undefined; a made-to-measure box has no deck. A flat bag beside it is a request
+// error instead. O(items + containers).
+func palletOverhangCombinations(request map[string]interface{}) []string {
+	var found []string
+	pallets := false
+	containers, _ := request["containers"].([]interface{})
+	for _, entry := range containers {
+		container, ok := entry.(map[string]interface{})
+		if !ok || container["pallet_overhang_limit"] == nil {
+			continue
+		}
+		pallets = true
+		directions, _ := container["access_directions"].([]interface{})
+		obstacles, _ := container["obstacles"].([]interface{})
+		for _, combination := range []struct {
+			name    string
+			present bool
+		}{
+			{"access_directions", len(directions) > 0}, {"axles", container["axles"] != nil},
+			{"made_to_measure", container["made_to_measure"] != nil}, {"obstacles", len(obstacles) > 0},
+			{"void_fill_reserve_ratio", positiveNumber(container["void_fill_reserve_ratio"])},
+		} {
+			if combination.present {
+				found = append(found, "container.pallet_overhang_limit+"+combination.name)
+			}
+		}
+	}
+	if !pallets {
+		return found
+	}
+	items, _ := request["items"].([]interface{})
+	for _, entry := range items {
+		if item, ok := entry.(map[string]interface{}); ok && item["stop_index"] != nil {
+			return append(found, "container.pallet_overhang_limit+item.stop_index")
 		}
 	}
 	return found

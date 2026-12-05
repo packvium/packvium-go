@@ -271,7 +271,7 @@ func TestTheNewFieldsAreRefusedAsTheReferenceRefusesThem(t *testing.T) {
 		{setItem("accepts_stacking_groups", []interface{}{"A", ""}), "invalid_value",
 			"/items/0/accepts_stacking_groups/1", "must not be empty"},
 		{setContainer("deformable_boundary", map[string]interface{}{"kind": "sack"}), "not_allowed",
-			"/containers/0/deformable_boundary/kind", `must be one of ["flat_bag"]`},
+			"/containers/0/deformable_boundary/kind", `must be one of ["flat_bag","gusseted_bag"]`},
 		{setContainer("deformable_boundary", map[string]interface{}{}), "missing_field",
 			"/containers/0/deformable_boundary/kind", "is required"},
 		{setContainer("deformable_boundary", map[string]interface{}{"kind": "flat_bag", "seal": true}), "not_allowed",
@@ -317,16 +317,16 @@ func TestTheNewFieldsAreRefusedAsTheReferenceRefusesThem(t *testing.T) {
 	}
 }
 
-// A made-to-measure machine with axles, obstacles, a reserve or a fixed placement is refused
-// as an unsupported feature on the raw request, before any request error.
-func TestAMadeToMeasureCombinationIsAnUnsupportedFeature(t *testing.T) {
+// A pallet overhang limit beside a reserve is refused as an unsupported feature on the raw
+// request, before any request error.
+func TestAPalletOverhangCombinationIsAnUnsupportedFeature(t *testing.T) {
 	request := validRequest()
-	firstContainer(request)["made_to_measure"] = machine(nil)
+	firstContainer(request)["pallet_overhang_limit"] = map[string]interface{}{"length": "10", "width": "10"}
 	firstContainer(request)["void_fill_reserve_ratio"] = 0.1
 	firstItem(request)["quantity"] = "not a number"
 	_, err := Pack(request)
 	if _, unsupported := err.(*UnsupportedFeatureError); !unsupported ||
-		!strings.Contains(err.Error(), "container.made_to_measure+void_fill_reserve_ratio") {
+		!strings.Contains(err.Error(), "container.pallet_overhang_limit+void_fill_reserve_ratio") {
 		t.Fatalf("got %v", err)
 	}
 }

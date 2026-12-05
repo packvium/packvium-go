@@ -173,11 +173,12 @@ func containerIssues(packed *domain.PackedContainer, minimumSupportRatio float64
 	return issues
 }
 
-// bagAdmits is the girth rule over the envelopes alone; the frame is checked per
-// placement. O(p).
+// bagAdmits is the girth rule over the envelopes alone, widened by a side gusset; the frame is
+// checked per placement. O(p).
 func bagAdmits(container *domain.Container, placements []domain.Placement) bool {
 	extent := domain.Extent(placements)
-	return domain.GirthAdmits(container.InnerDimensions(), extent[0], extent[1], extent[2])
+	return domain.GirthAdmitsWithGusset(container.InnerDimensions(), extent[0], extent[1], extent[2],
+		container.SideGussetTicks())
 }
 
 // madeToMeasureIssues holds every made-to-measure box to the one its placements call for:
@@ -198,6 +199,10 @@ func madeToMeasureIssues(request *domain.PackingRequest, containers []*domain.Pa
 		}
 		expected := machine.Fabricate(domain.Triple(*achieved))
 		got := packed.Container()
+		if got.InnerDimensions() != expected.InnerDimensions() &&
+			reserveCut(packed, expected, domain.Triple(machine.InnerDimensions())) {
+			expected = machine.Fabricate(domain.Triple(got.InnerDimensions()))
+		}
 		for _, check := range []struct {
 			code  string
 			equal bool
@@ -213,6 +218,25 @@ func madeToMeasureIssues(request *domain.PackingRequest, containers []*domain.Pa
 		}
 	}
 	return issues
+}
+
+// reserveCut reports whether a box larger than the tight cut is admitted: the tight box breaks
+// the void-fill reserve and the larger one is on the machine grid within the maximum. Whether
+// it keeps the reserve is checked with every other container's reserve. O(1).
+func reserveCut(packed *domain.PackedContainer, tight *domain.Container, maximum [3]int64) bool {
+	machine := tight.MadeToMeasure()
+	if tight.VoidFillReserveRatio() == 0 || machine == nil {
+		return false
+	}
+	cut := domain.Triple(packed.Container().InnerDimensions())
+	low := domain.Triple(tight.InnerDimensions())
+	for axis := range cut {
+		onGrid := (cut[axis]-machine.Minimum()[axis])%machine.Increment()[axis] == 0
+		if cut[axis] < low[axis] || cut[axis] > maximum[axis] || !onGrid {
+			return false
+		}
+	}
+	return packed.UsedVolume().Cmp(constraint.UsableVolume(tight)) > 0
 }
 
 func sameOuter(left, right *domain.Dimensions) bool {

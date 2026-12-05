@@ -102,13 +102,19 @@ func DeriveRevision(parent, approvedArtifact, events interface{}) (map[string]in
 	if err != nil {
 		return nil, err
 	}
+	hulls := hullTypes(document["request"])
 	recorded := make([]interface{}, len(list))
 	for offset, raw := range list {
-		if recorded[offset], err = recordEvent(raw, last+1+int64(offset)); err != nil {
+		if recorded[offset], err = recordEvent(raw, last+1+int64(offset), hulls); err != nil {
 			return nil, err
 		}
 	}
-	request, err := ApplyEvents(document["request"], recorded)
+	number, _ := canonicaljson.Integer(document["revision"])
+	applied, err := ApplyEvents(document["request"], recorded)
+	if err != nil {
+		return nil, err
+	}
+	request, err := StockCutBoxes(applied, approvedArtifact, number+1)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +128,6 @@ func DeriveRevision(parent, approvedArtifact, events interface{}) (map[string]in
 	if err != nil {
 		return nil, err
 	}
-	number, _ := canonicaljson.Integer(document["revision"])
 	derived := newDocument(number+1, parentDigest, approved, recorded, request)
 	if _, err := CanonicalJSON(derived); err != nil {
 		return nil, err
@@ -199,8 +204,8 @@ func lastSequence(document map[string]interface{}) (int64, error) {
 	return 0, nil
 }
 
-func recordEvent(raw interface{}, sequence int64) (interface{}, error) {
-	event, err := requireShape(raw)
+func recordEvent(raw interface{}, sequence int64, hulls map[string]bool) (interface{}, error) {
+	event, err := requireShape(raw, hulls)
 	if err != nil {
 		return nil, err
 	}

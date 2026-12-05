@@ -1,6 +1,7 @@
 package revisions
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/packvium/packvium-go/internal/canonicaljson"
@@ -50,11 +51,15 @@ func VerifyRevisionChain(revisions, artifacts interface{}) ([]Issue, error) {
 		if parent == nil {
 			continue
 		}
-		if issues, err = checkRequest(revision, parent, at, issues); err != nil {
+		var artifact interface{}
+		if position < len(approved) {
+			artifact = approved[position]
+		}
+		if issues, err = checkRequest(revision, parent, artifact, at, issues); err != nil {
 			return nil, err
 		}
-		if position < len(approved) && approved[position] != nil {
-			if issues, err = checkArtifact(revision, parent, approved[position], at, issues); err != nil {
+		if artifact != nil {
+			if issues, err = checkArtifact(revision, parent, artifact, at, issues); err != nil {
 				return nil, err
 			}
 		}
@@ -98,8 +103,14 @@ func checkSequences(revision map[string]interface{}, position, last int64, issue
 	return last, issues
 }
 
-func checkRequest(revision, parent map[string]interface{}, position int64, issues []Issue) ([]Issue, error) {
-	derived, err := ApplyEvents(parent["request"], revision["events"])
+func checkRequest(revision, parent map[string]interface{}, artifact interface{}, position int64,
+	issues []Issue) ([]Issue, error) {
+	derived, err := deriveForAudit(revision, parent, artifact)
+	if err == errArtifactRequired {
+		// The cut sizes live only in the approved artifact.
+		return append(issues, Issue{"artifact_required", position,
+			"fixed items in a made-to-measure box are checked against the approved artifact"}), nil
+	}
 	if refusal, ok := err.(*Error); ok {
 		return append(issues, Issue{"request_mismatch", position, "the events do not apply: " + refusal.Message}), nil
 	}
@@ -150,4 +161,19 @@ func checkArtifact(revision, parent map[string]interface{}, artifact interface{}
 			"approved.replay is not the artifact's provenance.replay"})
 	}
 	return issues, nil
+}
+
+// errArtifactRequired marks a derived request whose cut boxes only the artifact can size.
+var errArtifactRequired = errors.New("artifact required")
+
+func deriveForAudit(revision, parent map[string]interface{}, artifact interface{}) (map[string]interface{}, error) {
+	derived, err := ApplyEvents(parent["request"], revision["events"])
+	if err != nil || !holdsCutBoxes(derived) {
+		return derived, err
+	}
+	if artifact == nil {
+		return nil, errArtifactRequired
+	}
+	number, _ := canonicaljson.Integer(revision["revision"])
+	return StockCutBoxes(derived, artifact, number)
 }

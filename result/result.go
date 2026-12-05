@@ -167,6 +167,9 @@ type PackingResult struct {
 	Termination  ResultFact
 	Optimality   ResultFact
 	Objective    string
+	// Currency is the request's ISO 4217 code, echoed only when the request declares one, by
+	// the answer and by every alternative alike; nil otherwise. It is never scored.
+	Currency *string
 }
 
 // NewPackingResult derives feasibility and optimality from the status.
@@ -178,6 +181,13 @@ func NewPackingResult(status PackingStatus, containers []*domain.PackedContainer
 		Warnings: warnings, Feasibility: NewResultFact(feasibility(status, complete)), Termination: termination,
 		Optimality: NewResultFact(optimality(status, complete)), Objective: objective,
 	}
+}
+
+// WithCurrency is a shallow copy echoing the request's currency, nil for none.
+func (r *PackingResult) WithCurrency(currency *string) *PackingResult {
+	copied := *r
+	copied.Currency = currency
+	return &copied
 }
 
 // WithStatus is a shallow copy under another status, its feasibility and optimality derived

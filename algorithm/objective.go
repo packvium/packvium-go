@@ -187,8 +187,10 @@ func BilledTicksForConfig(container *domain.Container, payloadTicks int64, cfg *
 // BilledStateTicks is max(gross weight, dimensional weight of the shipped parcel) for a search
 // state: the one definition the search, the score and the final guard all use, so they cannot
 // bill a container differently. A flat bag is billed on its running extents, the parcel a
-// carrier measures, and an empty bag bills nothing by volume; a rigid container on its
-// declared outer size, else its inner size. O(1).
+// carrier measures, and an empty bag bills nothing by volume; a pallet at the footprint its
+// load reached; a rigid container on its declared outer size, else its inner size. O(1) but
+// for a pallet, O(p): the state tracks no lowest corner, and pallets are deck-first trials of
+// few boxes each.
 func BilledStateTicks(state *ContainerState, cfg *config.PackingConfig) int64 {
 	container := state.Container
 	gross := ints.AddExact(container.TareWeight().Ticks(), state.PayloadTicks)
@@ -198,9 +200,19 @@ func BilledStateTicks(state *ContainerState, cfg *config.PackingConfig) int64 {
 			return ints.Max(gross, 0)
 		}
 		dimensions = domain.MustDimensions(state.MaxX, state.MaxY, state.MaxZ)
+	} else if deck := container.Deck(); deck != nil {
+		dimensions = domain.PalletBilledDimensions(container, *deck, envelopeBoxes(state.Placements))
 	}
 	return ints.Max(gross, dimensionalTicks(dimensions, requireDivisor(cfg, cfg.Objective()),
 		cfg.DimensionalWeightLengthUnit(), cfg.DimensionalWeightWeightUnit()))
+}
+
+func envelopeBoxes(placements []domain.Placement) []domain.Box {
+	boxes := make([]domain.Box, len(placements))
+	for index, placement := range placements {
+		boxes[index] = placement.EnvelopeBox()
+	}
+	return boxes
 }
 
 // Score puts the billable weight second.
