@@ -19,10 +19,10 @@ type reason struct {
 }
 
 func (r *unpackedReasons) explain(item domain.ItemInstance, containers []*domain.Container, reached bool,
-	packed []*domain.PackedContainer, opened map[string]int64, cfg *config.PackingConfig) domain.UnpackedItem {
+	diagnostic *supportDiagnostic, opened map[string]int64, cfg *config.PackingConfig) domain.UnpackedItem {
 	found := r.reason(item, containers, reached)
 	code := found.code
-	if code == "no_feasible_placement" && r.supportIsTheBlocker(item, packed, cfg) {
+	if code == "no_feasible_placement" && r.supportIsTheBlocker(item, diagnostic, cfg) {
 		code = "insufficient_support"
 	}
 	if code == "no_feasible_placement" {
@@ -119,10 +119,10 @@ func axlesAdmitAlone(container *domain.Container, envelopes []domain.Dimensions,
 }
 
 // fitsAlone reports whether one box of these dimensions fits the container empty: the frame,
-// and for a flat bag the girth rule too, so a bag too thin for an item proves it unplaceable.
+// and for a bag the girth rule too, so a bag too thin for an item proves it unplaceable.
 func fitsAlone(container *domain.Container, dimensions domain.Dimensions) bool {
-	if container.IsFlatBag() {
-		return domain.FitsBagAlone(container.InnerDimensions(), dimensions, container.SideGussetTicks())
+	if girth := container.Girth(); girth != nil {
+		return domain.FitsGirthAlone(container.InnerDimensions(), dimensions, *girth)
 	}
 	return dimensions.FitsInside(container.InnerDimensions())
 }
@@ -193,11 +193,59 @@ func fitsSomewhere(item domain.ItemInstance, containers []*domain.Container, rot
 	return false
 }
 
+// supportDiagnostic holds the verdicts and replayed container states of one final layout. It
+// is built per layout by the caller and never shared, so it needs no locking.
+type supportDiagnostic struct {
+	packed   []*domain.PackedContainer
+	verdicts map[string]bool
+	states   map[int]*ContainerState
+	// budget runs on a frozen clock: nothing expires, so the verdict is a function of the
+	// request and the layout, never of machine load.
+	budget *Deadline
+}
+
+func newSupportDiagnostic(packed []*domain.PackedContainer) *supportDiagnostic {
+	return &supportDiagnostic{packed: packed, verdicts: map[string]bool{}, states: map[int]*ContainerState{},
+		budget: newDeadline(1, frozenClock, nil, nil)}
+}
+
+func frozenClock() int64 { return 0 }
+
+// state is the index-th container's final layout, replayed once per layout.
+func (d *supportDiagnostic) state(index int) *ContainerState {
+	if state, ok := d.states[index]; ok {
+		return state
+	}
+	packedContainer := d.packed[index]
+	state := NewContainerState(packedContainer.Container(), packedContainer.Sequence())
+	for _, placement := range packedContainer.Placements() {
+		state.Add(placement)
+	}
+	d.states[index] = state
+	return state
+}
+
 // supportIsTheBlocker reports whether the item would fit in an already-packed container's
 // final layout once support alone is set aside, but not with it. An observed fact about this
-// layout, not a proof about every layout, run on its own small fixed budget so it can never
-// hang the solve.
-func (r *unpackedReasons) supportIsTheBlocker(item domain.ItemInstance, packed []*domain.PackedContainer,
+// layout, not a proof about every layout. The answer depends on the item's declared attributes
+// and the layout alone, so every instance of a type shares one verdict, unless a caller's own
+// constraint may read the instance itself, in which case each instance is asked. O(C) container
+// replays per layout plus one bounded candidate search per container per verdict.
+func (r *unpackedReasons) supportIsTheBlocker(item domain.ItemInstance, diagnostic *supportDiagnostic,
+	cfg *config.PackingConfig) bool {
+	key := item.Item().ID()
+	if len(r.customConstraints) > 0 {
+		key = item.ID()
+	}
+	if verdict, ok := diagnostic.verdicts[key]; ok {
+		return verdict
+	}
+	verdict := r.observeSupportBlocker(item, diagnostic, cfg)
+	diagnostic.verdicts[key] = verdict
+	return verdict
+}
+
+func (r *unpackedReasons) observeSupportBlocker(item domain.ItemInstance, diagnostic *supportDiagnostic,
 	cfg *config.PackingConfig) bool {
 	constraints := defaultConstraints(cfg.MinimumSupportRatio(), r.customConstraints)
 	canReject := false
@@ -212,15 +260,9 @@ func (r *unpackedReasons) supportIsTheBlocker(item domain.ItemInstance, packed [
 	if !canReject {
 		return false
 	}
-	budget := DeadlineOfMilliseconds(2_000)
-	for _, packedContainer := range packed {
-		if budget.Expired() {
-			return false
-		}
-		state := NewContainerState(packedContainer.Container(), packedContainer.Sequence())
-		for _, placement := range packedContainer.Placements() {
-			state.Add(placement)
-		}
+	budget := diagnostic.budget
+	for index := range diagnostic.packed {
+		state := diagnostic.state(index)
 		if len(FindCandidates(state, item, cfg, withoutSupport, &SearchStats{}, budget, r.scorer, 1, nil)) == 0 {
 			continue
 		}

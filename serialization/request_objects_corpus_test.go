@@ -42,6 +42,9 @@ const (
 // notObjects are the cases with no object form: the value cannot be held, or the decoder
 // changes it. The reference's list, with the reasons worded for Go's types.
 var notObjects = map[string]string{
+	"item-hull-vertices-not-list": "an Item's hull vertices are a slice of points; a number is not one",
+	"container-flat-bag-orientation": "a ContainerSpec's BagOrientation defaults to flat, so a flat bag that " +
+		"names it cannot be told apart from one that does not",
 	"obstacle-origin-false":                                 "a Point cannot hold a boolean instead of its coordinates",
 	"obstacle-origin-zero":                                  "a Point cannot hold a number instead of its coordinates",
 	"obstacle-origin-nonempty-list":                         "a Point cannot hold a list instead of its coordinates",
@@ -142,7 +145,8 @@ var weightFields = []string{"item.weight", "item.max_top_load", "container.tare_
 
 func init() {
 	for _, name := range []string{"item-side-whole-beyond-exact", "item-side-beyond-native-integers",
-		"item-side-vast-mixed-fraction", "item-side-vast-with-a-unit-suffix"} {
+		"item-side-vast-mixed-fraction", "item-side-vast-with-a-unit-suffix",
+		"item-side-5000-digits", "item-side-5000-digit-numerator"} {
 		typedOnly[name] = beyondInt64
 	}
 	for _, field := range weightFields {
@@ -175,22 +179,23 @@ func init() {
 
 // differentOnPurpose are the cases the object path answers differently by design.
 var differentOnPurpose = map[string]string{
-	"configuration-objective-unknown":          "an unknown objective keeps UnknownObjectiveError",
-	"configuration-solver-unknown":             "an unknown solver keeps UnknownSolverError",
-	"container-access-direction-unknown":       "an unknown direction keeps its InvalidDirectionError",
-	"item-accepts-stacking-groups-entry-empty": "a set's index counts in code point order",
-	"an-item-id-before-its-quantity":           constructorFirst,
-	"item-ids-before-containers":               constructorFirst,
-	"container-ids-before-fixed-placements":    constructorFirst,
-	"currency-before-configuration":            constructorFirst,
+	"configuration-objective-unknown":               "an unknown objective keeps UnknownObjectiveError",
+	"configuration-solver-unknown":                  "an unknown solver keeps UnknownSolverError",
+	"container-access-direction-unknown":            "an unknown direction keeps its InvalidDirectionError",
+	"item-accepts-stacking-groups-entry-empty":      "a set's index counts in code point order",
+	"an-item-id-before-its-quantity":                constructorFirst,
+	"item-hull-33-vertices-before-a-bad-coordinate": constructorFirst,
+	"item-ids-before-containers":                    constructorFirst,
+	"container-ids-before-fixed-placements":         constructorFirst,
+	"currency-before-configuration":                 constructorFirst,
 	"configuration-boolean-before-effort-budget": "two faults: the EffortBudget is built, and refuses its own " +
 		"value, before the PackingConfig that holds it",
 }
 
 // skipped is pinned, so the skip set cannot grow without this line changing too: the
-// reference's 105 but the two units-length cases Go refuses alike on both paths, and the 39
+// reference's 108 but the two units-length cases Go refuses alike on both paths, and the 41
 // typedOnly.
-const skipped = 142
+const skipped = 147
 
 type corpusCase struct {
 	name    string
@@ -201,7 +206,7 @@ func requestErrorCorpus(t *testing.T) []corpusCase {
 	t.Helper()
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.10.0"
+		ref = "v1.11.0"
 	}
 	content, err := exec.Command("git", "show", ref+":"+corpusPath).Output()
 	if err != nil {

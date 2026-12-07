@@ -141,6 +141,10 @@ func validateItem(spec ItemSpec) error {
 }
 
 func validateShape(spec ItemSpec) error {
+	// First, so an oversized hull is refused before any per-vertex work runs.
+	if len(spec.HullVertices) > hull.MaximumVertices {
+		return refusal.New("above_maximum", fmt.Sprintf("hull_vertices must have at most %d vertices", hull.MaximumVertices))
+	}
 	if _, err := ParseShapeType(string(spec.ShapeType)); err != nil {
 		return err
 	}

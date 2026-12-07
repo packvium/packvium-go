@@ -180,7 +180,12 @@ func loadZoneCosts(value interface{}, path string) (map[string]*big.Int, error) 
 		return nil, err
 	}
 	costs := make(map[string]*big.Int, zones.Len())
-	for _, zone := range zones.keys {
+	// Validated in code-point order of the zone key, so the first error never depends on the
+	// order a language happens to iterate the mapping in; Go orders UTF-8 by bytes, which is
+	// code-point order. O(z log z).
+	ordered := append([]string(nil), zones.keys...)
+	sort.Strings(ordered)
+	for _, zone := range ordered {
 		cost, err := integer(zones.values[zone], path+"["+pythonRepr(zone)+"]")
 		if err != nil {
 			return nil, err

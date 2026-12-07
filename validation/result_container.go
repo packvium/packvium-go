@@ -122,15 +122,42 @@ func checkAchievedExtent(packed interface{}, spec *containerSpec, clearance *big
 		*issues = append(*issues, ResultIssue{"achieved_dimensions_mismatch",
 			label.String() + ": reported " + optionalTuple(stated) + ", computed " + intTuple(extent[:])})
 	}
-	a, b, c := extent[0], extent[1], extent[2]
-	if spec.flatBag && (add(a, c).Cmp(spec.inner[0]) > 0 || add(b, c).Cmp(add(spec.inner[1], spec.sideGusset)) > 0) {
-		detail := label.String() + ": a + c = " + add(a, c).String() + ", b + c = " + add(b, c).String() +
-			", flat size " + spec.inner[0].String() + " x " + spec.inner[1].String()
-		if spec.sideGusset.Sign() != 0 {
-			detail += ", side gusset " + spec.sideGusset.String()
-		}
-		*issues = append(*issues, ResultIssue{"bag_girth_exceeded", detail})
+	if !spec.flatBag {
+		return
 	}
+	if breach := girthBreach(spec, extent[0], extent[1], extent[2]); breach != "" {
+		*issues = append(*issues, ResultIssue{"bag_girth_exceeded", label.String() + ": " + breach})
+	}
+}
+
+// girthBreach is how a bag's package of extents (a, b, c) breaks a loop of film, or empty.
+// Lying flat on an L x W bag: 2(a + c) <= 2L + K and b + c <= W + G. Standing in its W x H x L
+// frame: 2(b + c) <= 2L + K and a + b <= W + G. G and K are the side and bottom gussets, 0
+// where none is declared. O(1).
+func girthBreach(spec *containerSpec, a, b, c *big.Int) string {
+	length, width := spec.inner[0], spec.inner[1]
+	along, across := add(a, c), add(b, c)
+	if spec.standing {
+		width, length = spec.inner[0], spec.inner[2]
+		along, across = add(b, c), add(a, b)
+	}
+	alongLimit := add(new(big.Int).Lsh(length, 1), spec.bottomGusset)
+	if new(big.Int).Lsh(along, 1).Cmp(alongLimit) <= 0 && across.Cmp(add(width, spec.sideGusset)) <= 0 {
+		return ""
+	}
+	sums := "a + c = " + add(a, c).String() + ", b + c = " + add(b, c).String() +
+		", flat size " + length.String() + " x " + width.String()
+	if spec.standing {
+		sums = "b + c = " + add(b, c).String() + ", a + b = " + add(a, b).String() +
+			", standing, length " + length.String() + ", width " + width.String()
+	}
+	if spec.sideGusset.Sign() != 0 {
+		sums += ", side gusset " + spec.sideGusset.String()
+	}
+	if spec.bottomGusset.Sign() != 0 {
+		sums += ", bottom gusset " + spec.bottomGusset.String()
+	}
+	return sums
 }
 
 // palletFootprint is the deck grown by the overhang the placements use past each of its

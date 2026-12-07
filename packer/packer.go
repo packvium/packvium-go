@@ -208,7 +208,7 @@ func (p *Packer) objectiveBound(request *domain.PackingRequest) []int64 {
 	if p.scorer != nil {
 		return nil
 	}
-	return algorithm.ObjectiveBoundFor(request.Instances(), request.Containers(), p.cfg.Objective())
+	return algorithm.ObjectiveBoundForConfig(request.Instances(), request.Containers(), p.cfg)
 }
 
 func (p *Packer) rank(raw algorithm.RawSolution, request *domain.PackingRequest, records []result.StartRecord,

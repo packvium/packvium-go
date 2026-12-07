@@ -26,6 +26,10 @@ type Axis [3]int64
 const (
 	// MinimumVertices is the smallest number of vertices that can enclose a volume.
 	MinimumVertices = 4
+	// MaximumVertices is the most vertices an item's hull may list. It is refused at
+	// admission, before any per-vertex work, so a request cannot make the hull checks cost
+	// what it chooses.
+	MaximumVertices = 32
 	// MaxCoordinate is the largest absolute vertex coordinate in ticks (6.25 m), shared
 	// verbatim with every other engine.
 	MaxCoordinate = 100_000_000

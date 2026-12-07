@@ -4,6 +4,7 @@ package serialization
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 
@@ -473,9 +474,9 @@ func hullVertices(raw object, unit string) ([]hull.Vertex, error) {
 	}
 	vertices := make([]hull.Vertex, 0, len(list))
 	for _, element := range list {
-		point, err := asObject(element, "hull_vertices")
-		if err != nil {
-			return nil, err
+		point, isObject := element.(map[string]interface{})
+		if !isObject {
+			return nil, errors.New(unsubscriptable(element))
 		}
 		var vertex hull.Vertex
 		for axis, key := range []string{"x", "y", "z"} {
@@ -483,15 +484,47 @@ func hullVertices(raw object, unit string) ([]hull.Vertex, error) {
 			if !ok {
 				return nil, fmt.Errorf("'%s'", key)
 			}
-			length, err := parseLength(coordinate, unit)
+			ticks, err := hullCoordinate(coordinate, unit)
 			if err != nil {
 				return nil, err
 			}
-			vertex[axis] = length.Ticks()
+			vertex[axis] = ticks
 		}
 		vertices = append(vertices, vertex)
 	}
 	return vertices, nil
+}
+
+// unsubscriptable is the reference's message for reading vertex["x"] from a vertex that is not
+// an object.
+func unsubscriptable(element interface{}) string {
+	switch element.(type) {
+	case string:
+		return "string indices must be integers, not 'str'"
+	case []interface{}:
+		return "list indices must be integers or slices, not str"
+	case nil:
+		return "'NoneType' object is not subscriptable"
+	case bool:
+		return "'bool' object is not subscriptable"
+	case float64:
+		return "'float' object is not subscriptable"
+	}
+	return "'int' object is not subscriptable"
+}
+
+// hullCoordinate is one vertex coordinate in ticks. One past the int64 range saturates, so the
+// hull's own coordinate bound refuses it, as the reference's unbounded integers reach it.
+func hullCoordinate(coordinate interface{}, unit string) (int64, error) {
+	ticks, err := lengthTicks.Read(coordinate, unit)
+	if err == nil && ticks.Sign() > 0 && !ticks.IsInt64() {
+		return math.MaxInt64, nil
+	}
+	length, err := parseLength(coordinate, unit)
+	if err != nil {
+		return 0, err
+	}
+	return length.Ticks(), nil
 }
 
 func decodeBox(raw object, unit string) (domain.Box, error) {
@@ -715,12 +748,14 @@ func decodeContainer(raw object, unit string) (*domain.Container, error) {
 	if boundary, ok := raw.get("deformable_boundary"); ok {
 		members := boundary.(map[string]interface{})
 		spec.DeformableBoundary = toText(members["kind"])
-		if depth := members["side_gusset_depth"]; depth != nil {
-			gusset, err := parseLength(depth, unit)
-			if err != nil {
-				return nil, err
-			}
-			spec.SideGussetDepth = &gusset
+		if spec.SideGussetDepth, err = gussetDepth(members, "side_gusset_depth", unit); err != nil {
+			return nil, err
+		}
+		if spec.BottomGussetDepth, err = gussetDepth(members, "bottom_gusset_depth", unit); err != nil {
+			return nil, err
+		}
+		if orientation := members["orientation"]; orientation != nil {
+			spec.BagOrientation = toText(orientation)
 		}
 	}
 	if value, ok := raw.get("pallet_overhang_limit"); ok {
@@ -876,4 +911,17 @@ func integerAtLeast(value interface{}, minimum int64) bool {
 		return typed.Sign() > 0
 	}
 	return false
+}
+
+// gussetDepth is a boundary's gusset depth, nil where it is absent or null.
+func gussetDepth(members map[string]interface{}, name, unit string) (*units.Length, error) {
+	depth := members[name]
+	if depth == nil {
+		return nil, nil
+	}
+	gusset, err := parseLength(depth, unit)
+	if err != nil {
+		return nil, err
+	}
+	return &gusset, nil
 }

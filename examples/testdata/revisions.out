@@ -11,8 +11,8 @@
 ==============================================================================
 2. What happened on the dock, recorded against that plan
 ==============================================================================
-  revision 1, parent sha256:fd4ff9ce78fb104d...
-  approved artifact sha256:1c5c7ae4251efdcc..., replay exact
+  revision 1, parent sha256:703045dc44d56753...
+  approved artifact sha256:d409cd6bf1b9c83a..., replay exact
   slabs still to pack: 1
   fixed placements:    1
 

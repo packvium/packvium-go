@@ -415,8 +415,9 @@ func (p *containerPlanner) explainAll(remaining []domain.ItemInstance, container
 	packed []*domain.PackedContainer, cfg *config.PackingConfig) []domain.UnpackedItem {
 	unpacked := make([]domain.UnpackedItem, 0, len(remaining))
 	opened := openedByType(packed)
+	diagnostic := newSupportDiagnostic(packed)
 	for _, item := range remaining {
-		unpacked = append(unpacked, p.reasons.explain(item, containers, reached, packed, opened, cfg))
+		unpacked = append(unpacked, p.reasons.explain(item, containers, reached, diagnostic, opened, cfg))
 	}
 	return unpacked
 }

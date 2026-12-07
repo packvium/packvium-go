@@ -127,3 +127,29 @@ func RateTableCurrency(value interface{}, field string, currency *string) error 
 	}
 	return nil
 }
+
+// TopBracketLanded holds a rate table's dearest bracket, its minimum charge and fuel
+// surcharge included, to 2^53 - 1 minor units: the largest amount every engine and every JSON
+// reader holds exactly. It is the arithmetic the table bills with, so no bracket it can bill
+// passes the ceiling; the product with the surcharge is taken exactly, never in 64 bits. A
+// table with no prices is left to the other rules. O(prices).
+func TopBracketLanded(prices []int64, minimumCharge, surchargePermille int64, where string) error {
+	if len(prices) == 0 {
+		return nil
+	}
+	base := minimumCharge
+	for _, price := range prices {
+		if price > base {
+			base = price
+		}
+	}
+	surcharge := new(big.Int).Mul(big.NewInt(base), big.NewInt(surchargePermille))
+	surcharge.Add(surcharge, big.NewInt(999))
+	surcharge.Quo(surcharge, big.NewInt(1000))
+	landed := surcharge.Add(surcharge, big.NewInt(base))
+	if landed.Cmp(MaxLengthTicks) > 0 {
+		return domain.NewInvalidRequestError("above_maximum", where, "must price its top bracket at most "+
+			MaxLengthTicks.String()+" minor units with the fuel surcharge")
+	}
+	return nil
+}

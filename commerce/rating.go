@@ -197,6 +197,13 @@ func rateTariff(tariff *Tariff, request RatingRequest) (RateBreakdown, error) {
 		charges = append(charges, AccessorialAmount{AccessorialID: id, AmountMinor: amount})
 		total.Add(total, amount)
 	}
+	reported := []*big.Int{dimensionalWeight, billedWeight, baseCharge, fuelSurcharge}
+	for _, charge := range charges {
+		reported = append(reported, charge.AmountMinor)
+	}
+	if err := refuseUnrepresentable(append(reported, total)); err != nil {
+		return RateBreakdown{}, err
+	}
 
 	return RateBreakdown{
 		CarrierID:               tariff.CarrierID,
@@ -212,6 +219,22 @@ func rateTariff(tariff *Tariff, request RatingRequest) (RateBreakdown, error) {
 		AccessorialChargesMinor: charges,
 		TotalMinor:              total,
 	}, nil
+}
+
+// maxExactAmount is 2^53 - 1, the largest integer a double holds exactly.
+var maxExactAmount = big.NewInt(1<<53 - 1)
+
+// refuseUnrepresentable refuses a quote whose amounts, in reporting order, include one a
+// double could not hold exactly: a quote reports exact integers, so the first such amount
+// refuses the whole quote. O(accessorials).
+func refuseUnrepresentable(amounts []*big.Int) error {
+	for _, amount := range amounts {
+		if amount.Cmp(maxExactAmount) > 0 {
+			return &InputError{Message: fmt.Sprintf("quote amount %s is above %s and cannot be represented exactly",
+				amount, maxExactAmount)}
+		}
+	}
+	return nil
 }
 
 func unknownAccessorials(tariff *Tariff, requested []string) []string {

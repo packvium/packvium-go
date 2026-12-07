@@ -167,6 +167,12 @@ type containerSpec struct {
 	// sideGusset is a gusseted bag's side gusset depth G in ticks, which widens the width
 	// girth to b + c <= W + G; 0 for a flat bag and every rigid container.
 	sideGusset *big.Int
+	// bottomGusset is a gusseted bag's bottom gusset depth K in ticks, which lengthens the
+	// length girth to 2(a + c) <= 2L + K; 0 where none is declared.
+	bottomGusset *big.Int
+	// standing marks a bag standing on its bottom gusset, whose inner is then the W x H x L
+	// frame it is packed in.
+	standing bool
 	// deck is the weight-bearing deck (x, y, length, width) inside a pallet's solving frame,
 	// which inner then is; nil for every other container.
 	deck *[4]*big.Int
@@ -289,8 +295,13 @@ func stringValues(texts []string) []interface{} {
 func parseContainers(request interface{}, unit string) *orderedMap {
 	specs := newOrderedMap()
 	for _, raw := range items(member(request, "containers"), "request.containers") {
-		inner, deck := frameAndDeck(dimensionsOf(member(raw, "inner_dimensions"), unit),
-			get(raw, "pallet_overhang_limit", nil), unit)
+		boundary := get(raw, "deformable_boundary", nil)
+		standing := boundary != nil && get(boundary, "orientation", nil) == "standing"
+		declared := dimensionsOf(member(raw, "inner_dimensions"), unit)
+		if standing {
+			declared = [3]*big.Int{declared[1], declared[2], declared[0]}
+		}
+		inner, deck := frameAndDeck(declared, get(raw, "pallet_overhang_limit", nil), unit)
 		spec := &containerSpec{
 			id:                   member(raw, "id"),
 			inner:                inner,
@@ -306,8 +317,10 @@ func parseContainers(request interface{}, unit string) *orderedMap {
 			tareWeight:           toTicks(get(raw, "tare_weight", bi(0)), "g", weightTicks),
 			maxStackDensity:      measured(raw, "max_stack_density", "g", weightTicks),
 			rateTable:            get(raw, "rate_table", nil),
-			flatBag:              get(raw, "deformable_boundary", nil) != nil,
-			sideGusset:           sideGussetOf(get(raw, "deformable_boundary", nil), unit),
+			flatBag:              boundary != nil,
+			sideGusset:           gussetOf(boundary, "side_gusset_depth", unit),
+			bottomGusset:         gussetOf(boundary, "bottom_gusset_depth", unit),
+			standing:             standing,
 			deck:                 deck,
 		}
 		if outer := get(raw, "outer_dimensions", nil); outer != nil {
@@ -325,12 +338,12 @@ func parseContainers(request interface{}, unit string) *orderedMap {
 	return specs
 }
 
-// sideGussetOf is a gusseted bag's side gusset depth in ticks, else 0.
-func sideGussetOf(boundary interface{}, unit string) *big.Int {
+// gussetOf is a gusseted bag's side or bottom gusset depth in ticks, else 0.
+func gussetOf(boundary interface{}, name, unit string) *big.Int {
 	if boundary == nil {
 		return bi(0)
 	}
-	depth := get(boundary, "side_gusset_depth", nil)
+	depth := get(boundary, name, nil)
 	if depth == nil {
 		return bi(0)
 	}

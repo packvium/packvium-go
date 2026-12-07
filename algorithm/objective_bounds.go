@@ -96,14 +96,16 @@ func withTerm(at int, term string, keys []boundKey) []boundKey {
 // objectiveOrders are the objectives a bound is stated for, and where each reads its bounds.
 // lowest_cost scores cost ahead of the container count, and the permuted vector is still a
 // bound; maximum_value, open_dimension_height and maximum_volume each add one term for the
-// key only they rank by; shipping_cost and lowest_landed_cost get none, because a vector
-// compared against a score that ranks other quantities means nothing.
+// key only they rank by, and shipping_cost and lowest_landed_cost one each for what a carrier
+// bills, read from the configuration's dimensional-weight divisor (ObjectiveBoundForConfig).
 var objectiveOrders = map[string][]boundKey{
 	"default":               positions(0, 1, 2, 3, 4),
 	"lowest_cost":           positions(0, 2, 1, 3, 4),
 	"maximum_value":         withTerm(1, valueForgone, positions(0, 1, 2, 3)),
 	"open_dimension_height": withTerm(1, achievedHeight, positions(0, 1, 2, 3)),
 	"maximum_volume":        withTerm(0, unpackedVolumePPM, positions(0, 1, 2, 3)),
+	shippingCost:            withTerm(1, billedWeightTerm, positions(0, 1, 3, 4)),
+	LandedCostObjective:     withTerm(1, landedChargeTerm, positions(0, 1, 3, 4)),
 }
 
 const (
@@ -113,7 +115,8 @@ const (
 )
 
 // ObjectiveBoundFor is the request's bound in objective's own score order, or nil where none
-// is stated: an objective with no bound, a request with a made_to_measure container (the
+// is stated: an objective with no bound, a billed objective, whose bound needs the
+// configuration (ObjectiveBoundForConfig), a request with a made_to_measure container (the
 // unused-volume key would read the machine maximum while the score reads the fabricated box),
 // or a request past a declared ceiling, the predicate's or the objective's own term's. The
 // last withholds the bound and nothing else; the pack is still answered. instances are every
@@ -144,7 +147,8 @@ func ObjectiveBoundFromNormalised(instances []ValuedInstance, containers []Norma
 func objectiveBoundFrom(instances []ValuedInstance, containers []NormalisedContainer, floors []*big.Int,
 	objective string) []int64 {
 	order, stated := objectiveOrders[objective]
-	if !stated {
+	// A billed objective needs what a carrier bills, which the request alone does not say.
+	if !stated || isBilled(objective) {
 		return nil
 	}
 	return withheldOnOverflow(func() []int64 {
@@ -238,12 +242,14 @@ func unpackedVolumeBound(volumes []*big.Int, nests bool, containers []Normalised
 	return ceilDivBig(left.Mul(left, scorePPM), requested).Int64()
 }
 
-// withheldOnOverflow is compute's bound, nil where a ceiling declines.
+// withheldOnOverflow is compute's bound, nil where a ceiling declines or a billed
+// objective's inventory has no priceable answer to bound.
 func withheldOnOverflow(compute func() []int64) (vector []int64) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if refusal, ok := recovered.(Refusal); ok {
-				if _, overflow := refusal.Err.(*BoundOverflowError); overflow {
+				switch refusal.Err.(type) {
+				case *BoundOverflowError, *boundWithheld:
 					vector = nil
 					return
 				}

@@ -173,12 +173,10 @@ func containerIssues(packed *domain.PackedContainer, minimumSupportRatio float64
 	return issues
 }
 
-// bagAdmits is the girth rule over the envelopes alone, widened by a side gusset; the frame is
-// checked per placement. O(p).
+// bagAdmits is the girth rule over the envelopes alone, widened by a side gusset and
+// lengthened by a bottom one, flat or standing; the frame is checked per placement. O(p).
 func bagAdmits(container *domain.Container, placements []domain.Placement) bool {
-	extent := domain.Extent(placements)
-	return domain.GirthAdmitsWithGusset(container.InnerDimensions(), extent[0], extent[1], extent[2],
-		container.SideGussetTicks())
+	return container.Girth().Admits(domain.Extent(placements))
 }
 
 // madeToMeasureIssues holds every made-to-measure box to the one its placements call for:

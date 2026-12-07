@@ -261,6 +261,7 @@ type scan struct {
 	clearance            int64
 	// bag is a flat bag, whose girth rule couples the axes.
 	bag   bool
+	girth domain.Girth
 	found []Candidate
 	best  *Candidate
 	// retained is a heap of the best max candidates so far, worst at the root, used when
@@ -306,8 +307,18 @@ func newScan(state *ContainerState, item domain.ItemInstance, cfg *config.Packin
 		placementOffset: len(state.Bounds) - len(state.Placements),
 		clearance:       cfg.Clearance().Ticks(),
 		bag:             state.Container.IsFlatBag(),
+		girth:           girthOf(state.Container),
 		axleTotals:      placedAxleTotals(state),
 	}
+}
+
+// girthOf is a bag's two loops, built once per scan; the zero Girth for a rigid container,
+// which never reads it.
+func girthOf(container *domain.Container) domain.Girth {
+	if girth := container.Girth(); girth != nil {
+		return *girth
+	}
+	return domain.Girth{}
 }
 
 // placedAxleTotals sums the state's axle load once per call, so the axle check adds each
@@ -350,7 +361,7 @@ func (s *scan) visit(point domain.Point, forms []form) {
 		candidateForm := &pointForms[index]
 		x2, y2, z2 := point.X()+candidateForm.dx, point.Y()+candidateForm.dy, point.Z()+candidateForm.dz
 		if x2 > inner.Length().Ticks() || y2 > inner.Width().Ticks() || z2 > inner.Height().Ticks() ||
-			(s.bag && !s.girthAdmits(inner, x2, y2, z2)) {
+			(s.bag && !s.girthAdmits(x2, y2, z2)) {
 			continue
 		}
 		position := domain.MustPoint(point.X()+s.clearance, point.Y()+s.clearance, point.Z()+s.clearance)
@@ -384,13 +395,12 @@ func (s *scan) visit(point domain.Point, forms []form) {
 	}
 }
 
-// girthAdmits is the bag rule over the running extents grown by the candidate, the width sum
-// widened by a gusseted bag's side gusset: O(1), and the extents only grow, so no admitted
-// verdict flips.
-func (s *scan) girthAdmits(inner domain.Dimensions, x2, y2, z2 int64) bool {
+// girthAdmits is the bag rule over the running extents grown by the candidate: both loops of
+// film, lying flat 2(a + c) <= 2L + K and b + c <= W + G, standing 2(b + c) <= 2L + K and
+// a + b <= W + G. O(1), and the extents only grow, so no admitted verdict flips.
+func (s *scan) girthAdmits(x2, y2, z2 int64) bool {
 	state := s.state
-	return domain.GirthAdmitsWithGusset(inner, ints.Max(x2, state.MaxX), ints.Max(y2, state.MaxY),
-		ints.Max(z2, state.MaxZ), state.Container.SideGussetTicks())
+	return s.girth.Admits([3]int64{ints.Max(x2, state.MaxX), ints.Max(y2, state.MaxY), ints.Max(z2, state.MaxZ)})
 }
 
 func (s *scan) placementAt(position, point domain.Point, candidateForm *form) domain.Placement {

@@ -122,10 +122,17 @@ func PalletBilledDimensions(container *Container, deck Deck, boxes []Box) Dimens
 		ints.Max(base.Width().Ticks(), deck.Width+overY), base.Height().Ticks())
 }
 
-// SolvingFrame is the container every solver packs: itself without a limit, else the widened
-// frame carrying its deck. The frame states no limit, so a second call returns it unchanged.
-// O(1).
+// SolvingFrame is the container every solver packs: a standing bag turned to its W x H x L
+// frame, a pallet with a limit widened to the frame carrying its deck, else itself. A frame
+// is marked as one, so a second call returns it unchanged. O(1).
 func (c *Container) SolvingFrame() *Container {
+	if c.spec.BagOrientation == BagStanding && !c.upright {
+		inner := c.spec.InnerDimensions
+		frame := *c
+		frame.spec.InnerDimensions = MustDimensions(inner.Width().Ticks(), inner.Height().Ticks(), inner.Length().Ticks())
+		frame.upright = true
+		return &frame
+	}
 	limit := c.spec.PalletOverhangLimit
 	if limit == nil {
 		return c
@@ -168,9 +175,13 @@ func (c *Container) PalletOverhangLimit() *OverhangLimit {
 	return &limit
 }
 
-// DeclaredInner is the inner size the caller declared: a solving frame's deck, else the inner
-// dimensions.
+// DeclaredInner is the inner size the caller declared: a solving frame's deck, a standing
+// bag's frame turned back to L x W x H, else the inner dimensions.
 func (c *Container) DeclaredInner() Dimensions {
+	if c.upright {
+		inner := c.spec.InnerDimensions
+		return MustDimensions(inner.Height().Ticks(), inner.Length().Ticks(), inner.Width().Ticks())
+	}
 	if c.deck == nil {
 		return c.spec.InnerDimensions
 	}
@@ -186,4 +197,33 @@ func (c *Container) SideGussetTicks() int64 {
 		return 0
 	}
 	return c.spec.SideGussetDepth.Ticks()
+}
+
+// BottomGussetDepth is a gusseted bag's bottom gusset depth, or nil where none is declared.
+func (c *Container) BottomGussetDepth() *units.Length { return copyLength(c.spec.BottomGussetDepth) }
+
+// BottomGussetTicks is the bottom gusset depth K in ticks; 0 where none is declared.
+func (c *Container) BottomGussetTicks() int64 {
+	if c.spec.BottomGussetDepth == nil {
+		return 0
+	}
+	return c.spec.BottomGussetDepth.Ticks()
+}
+
+// BagOrientation is BagFlat or BagStanding; BagFlat for every container but a standing bag.
+func (c *Container) BagOrientation() string { return c.spec.BagOrientation }
+
+// IsUprightFrame reports whether this is a standing bag's solving frame, whose inner
+// dimensions are the W x H x L frame.
+func (c *Container) IsUprightFrame() bool { return c.upright }
+
+// Girth is a bag's two loops in the frame it is packed in; nil for a rigid container. O(1).
+func (c *Container) Girth() *Girth {
+	if c.spec.DeformableBoundary == "" {
+		return nil
+	}
+	declared := c.DeclaredInner()
+	girth := GirthFor(declared.Length().Ticks(), declared.Width().Ticks(), c.SideGussetTicks(),
+		c.BottomGussetTicks(), c.upright)
+	return &girth
 }

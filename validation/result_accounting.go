@@ -146,15 +146,14 @@ func checkAccounting(result interface{}, context *checkContext, issues *[]Result
 }
 
 // fitsEmpty is whether one envelope of this size fits the empty container: its frame and,
-// for a flat bag, both girth sums with the envelope alone at the origin.
+// for a bag, both loops of film with the envelope alone at the origin.
 func fitsEmpty(container *containerSpec, size [3]*big.Int) bool {
 	for axis := 0; axis < 3; axis++ {
 		if size[axis].Cmp(container.inner[axis]) > 0 {
 			return false
 		}
 	}
-	return !container.flatBag || (add(size[0], size[2]).Cmp(container.inner[0]) <= 0 &&
-		add(size[1], size[2]).Cmp(add(container.inner[1], container.sideGusset)) <= 0)
+	return !container.flatBag || girthBreach(container, size[0], size[1], size[2]) == ""
 }
 
 // fitsSome stops at the first fit, as the reference's generator does, so an unknown rotation

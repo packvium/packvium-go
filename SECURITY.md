@@ -37,9 +37,14 @@ The realistic risks are therefore about untrusted **input**:
   millimetre). A length past 2^53 - 1 ticks, a box enclosing more than 10^30 cubic ticks, and
   a weight or total request weight past 2^63 - 1 ticks are refused before any packing starts,
   but large values within range still cost time and memory. Validate dimensions against a
-  sane maximum before passing them in.
+  sane maximum before passing them in. Money has one ceiling, 2^53 - 1 minor units: a rate
+  table whose top bracket prices above it, a quote amount above it and a revision's stock box
+  priced above it are refused rather than rounded. A convex hull holds at most 32 vertices, so
+  the pairwise hull tests stay bounded.
 - **Malformed input.** Bad units, unparseable numbers and contradictory constraints return
-  errors rather than producing a wrong packing. Do not ignore those errors.
+  errors rather than producing a wrong packing. Do not ignore those errors. A measure is read
+  by one grammar in linear time, and a spelling outside it (an exponent, a digit separator,
+  non-ASCII digits) is refused, never guessed at.
 - **Untrusted results.** `validation.ValidateResult` reads any result document, including one
   an engine you do not run produced. It computes with exact integers of any size and its
   pairwise checks are quadratic in the placements of a container, so bound the size of a

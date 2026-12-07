@@ -263,9 +263,11 @@ func checkRateTable(table *domain.RateTable, where string, currency *string) err
 		return err
 	}
 	if code := table.Currency(); code != nil {
-		return admission.RateTableCurrency(*code, where+"/currency", currency)
+		if err := admission.RateTableCurrency(*code, where+"/currency", currency); err != nil {
+			return err
+		}
 	}
-	return nil
+	return admission.TopBracketLanded(table.PricesMinor(), minimum, fuel, where)
 }
 
 // checkFlatBag names the first field a bag cannot carry, in the JSON rules' order. The

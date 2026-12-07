@@ -31,7 +31,15 @@ type sceneCase struct {
 		Payload   *int64 `json:"payload"`
 		Quantity  *int64 `json:"quantity"`
 		Usable    string `json:"usable"`
+		// Tare, Dimensional and Brackets are what a billed case's container bills.
+		Tare        int64                `json:"tare"`
+		Dimensional string               `json:"dimensional"`
+		Brackets    [][2]json.RawMessage `json:"brackets"`
 	} `json:"containers"`
+	// Objective and Vector are a billed case's objective and the bound it states, null where
+	// none is stated.
+	Objective string  `json:"objective"`
+	Vector    []int64 `json:"vector"`
 }
 
 func bigOf(t *testing.T, text string) *big.Int {
@@ -48,7 +56,7 @@ func sceneRef() string {
 	if ref := os.Getenv("PACKVIUM_CONFORMANCE_REF"); ref != "" {
 		return ref
 	}
-	return "v1.10.0"
+	return "v1.11.0"
 }
 
 // TestMatchesTheSharedBoundCorpus recomputes the vectors the reference wrote at the tag. It
@@ -59,8 +67,9 @@ func TestMatchesTheSharedBoundCorpus(t *testing.T) {
 		t.Skipf("objective-bounds scene unavailable: %v", err)
 	}
 	var document struct {
-		Cases []sceneCase `json:"cases"`
-		Edges []sceneCase `json:"edges"`
+		Cases  []sceneCase `json:"cases"`
+		Edges  []sceneCase `json:"edges"`
+		Billed []sceneCase `json:"billed"`
 	}
 	if err := json.Unmarshal(content, &document); err != nil {
 		t.Fatal(err)
@@ -88,14 +97,52 @@ func TestMatchesTheSharedBoundCorpus(t *testing.T) {
 		}
 		objectiveVectors += checkObjectives(t, edge.Name, edge, containers)
 	}
+	for _, scene := range document.Billed {
+		objectiveVectors += checkBilled(t, scene)
+	}
 	if document.Edges != nil && len(document.Edges) < 10 {
 		t.Fatalf("the scene carries %d edges, too few to hold the predicate", len(document.Edges))
 	}
 	if len(document.Cases) == 0 {
 		t.Fatal("no cases")
 	}
-	t.Logf("objective-bound scene (%s): %d cases recomputed, %d predicate edges, %d objective vectors", sceneRef(),
-		len(document.Cases), len(document.Edges), objectiveVectors)
+	t.Logf("objective-bound scene (%s): %d cases recomputed, %d predicate edges, %d billed cases, %d objective vectors",
+		sceneRef(), len(document.Cases), len(document.Edges), len(document.Billed), objectiveVectors)
+}
+
+// checkBilled holds a billed case's bound, read back with the case's own billing records, to
+// the vector the scene states, nil where none is stated.
+func checkBilled(t *testing.T, scene sceneCase) int {
+	t.Helper()
+	instances, containers := normalisedScene(t, scene)
+	if got := BoundsFromNormalised(instances, containers); !reflect.DeepEqual(got, scene.Bounds) {
+		t.Errorf("%s: %v, want %v", scene.Fixture, got, scene.Bounds)
+	}
+	valued := make([]ValuedInstance, len(instances))
+	for index, instance := range instances {
+		valued[index] = ValuedInstance{instance, scene.Instances[index].Value}
+	}
+	billings := make([]Billing, len(scene.Containers))
+	for index, container := range scene.Containers {
+		billings[index] = Billing{Tare: container.Tare, Dimensional: bigOf(t, container.Dimensional)}
+		for _, bracket := range container.Brackets {
+			var bound string
+			var charge *int64
+			if err := json.Unmarshal(bracket[0], &bound); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(bracket[1], &charge); err != nil {
+				t.Fatal(err)
+			}
+			entry := BilledBracket{Bound: bigOf(t, bound), Charge: charge}
+			billings[index].Brackets = append(billings[index].Brackets, entry)
+		}
+	}
+	got := billedBoundFrom(valued, containers, floorsOf(containers), scene.Objective, billings)
+	if !reflect.DeepEqual(got, scene.Vector) {
+		t.Errorf("%s: %s %v, want %v", scene.Fixture, scene.Objective, got, scene.Vector)
+	}
+	return 1
 }
 
 // checkObjectives holds each covered objective's bound to the scene's, and returns how many

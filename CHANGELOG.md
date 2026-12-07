@@ -4,6 +4,65 @@ What changed in the Go module `github.com/packvium/packvium-go`, release by rele
 format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0]
+
+Answers every request the way Packvium 1.11.0 does in the other languages, checked byte for
+byte against the 1.11.0 conformance corpus: 488 packing requests, 20 refusal cases, 81
+commerce cases, the execution plan of every expected result, 513 operational-artifact cases,
+152 plan-revision cases, 410 malformed requests and 77 valid edge cases, the 3
+unsupported-placement and 12 unpacked-reason requests every engine must answer alike, the 8
+nested-beam cases and every case of the full result-validation suite. Every 1.10.0 expected
+result keeps its placements and score; the fifteen that use `shipping_cost` or
+`lowest_landed_cost` now report the bound that proves them, and two of those are `optimal`.
+
+Check these before upgrading:
+
+- **Newly refused measure spellings.** One grammar reads every measure: an exponent (`1e2`), a
+  digit separator (`1_00`), non-ASCII digits, a bare leading or trailing point (`.5`, `5.`),
+  hexadecimal (`0x64`) and a spelt-out unit (`100 millimeters`) are refused, and so is a
+  decimal with more than 18 fractional digits. `units.ParseLength` and the other parsers
+  follow the same grammar.
+- **One money ceiling, 2^53 - 1 minor units.** A `rate_table` whose top bracket, minimum charge
+  and fuel surcharge included, prices above it is `above_maximum` at
+  `/containers/<n>/rate_table`, and `Packer.Pack` refuses such a `domain.RateTable` the same
+  way. `commerce.Quote` returns an input error for the first amount above it, in report order.
+  A plan revision refuses a made-to-measure stock box priced above it.
+- **At most 32 hull vertices.** A longer `hull_vertices` list is `above_maximum`, on the JSON
+  path and from `domain.NewItem`.
+- **Equally ranked containers open in code-point order of their ids**, as in every engine, and
+  tariff zones are validated in that order, so the first error a document reports no longer
+  depends on map iteration.
+- **Integral floats are integers.** `effort_budget` limits and `tag_limits` written as `1000.0`
+  are read as `1000`.
+- **The reason an item is reported unpacked reads no clock.** Whether support was the blocker
+  is decided from the request and the final layout alone, once per item type.
+- **A malformed hull vertex is refused in the reference's words**, and a list or object inside
+  a refused measure is quoted the way the reference quotes it.
+
+### Added
+
+- **Bottom gussets and standing pouches.** `domain.ContainerSpec.BottomGussetDepth` and
+  `BagOrientation` (`domain.BagFlat`, `domain.BagStanding`, `domain.BagOrientations`);
+  `Container.BottomGussetDepth`, `BottomGussetTicks`, `BagOrientation`, `IsUprightFrame` and
+  `Girth`; `domain.Girth` with `Admits`, `domain.GirthFor` and `domain.FitsGirthAlone`. A
+  bottom gusset K admits `2(a + c) <= 2L + K`; a standing bag packs upright in a `W x H x L`
+  frame and reports its declared size.
+- **Certified bounds for `shipping_cost` and `lowest_landed_cost`.**
+  `algorithm.ObjectiveBoundForConfig` computes every objective's bound from a configuration,
+  the two weight-priced ones included, with `algorithm.Billing` and `algorithm.BilledBracket`
+  describing a container as the bound bills it. `validation.ValidateResult` checks both with
+  its own copy of the formulas.
+- **`domain.Dimensions.ExactDimensionalWeight`**, the dimensional weight as an exact integer.
+- **`hull.MaximumVertices`**, the vertex cap.
+- **Checkout and fulfilment examples**: `examples/checkout` maps a cart onto a request and reads
+  the parcels back; `examples/fulfilment` chains a policy decision, a pack, the validator and
+  a quote per parcel.
+
+### Changed
+
+- **`validation.ValidateResult`** checks a bag's bottom gusset and standing frame, and the
+  bounds of the two weight-priced objectives.
+
 ## [1.10.0]
 
 Answers every request the way Packvium 1.10.0 does in the other languages, checked byte for

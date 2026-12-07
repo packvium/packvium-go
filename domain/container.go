@@ -170,8 +170,14 @@ type ContainerSpec struct {
 	// at each end and its width at each side; only the deck bears weight.
 	PalletOverhangLimit *OverhangLimit
 	// SideGussetDepth is a "gusseted_bag"'s side gusset depth G: its width girth is W + G.
-	// Required for that kind and refused for every other container.
+	// A gusseted bag declares it, BottomGussetDepth or both; every other container refuses it.
 	SideGussetDepth *units.Length
+	// BottomGussetDepth is a "gusseted_bag"'s bottom gusset depth K: its length girth is
+	// 2L + K. Refused for every other container.
+	BottomGussetDepth *units.Length
+	// BagOrientation is BagFlat (the default, also spelt "") or BagStanding: a gusseted bag
+	// with a bottom gusset may stand on it.
+	BagOrientation string
 }
 
 // Container is one validated, immutable container type.
@@ -187,6 +193,10 @@ type Container struct {
 	base      *Container
 	// deck is the weight-bearing deck inside a solving frame; only SolvingFrame sets it.
 	deck *Deck
+	// upright marks a standing bag's solving frame, whose inner dimensions are the W x H x L
+	// frame DeclaredInner turns back; only SolvingFrame sets it, so a frame is never turned
+	// twice.
+	upright bool
 }
 
 // NewContainer validates a spec in the reference order.
@@ -207,6 +217,10 @@ func NewContainer(spec ContainerSpec) (*Container, error) {
 	sort.Strings(names)
 	frozen.AccessDirections = CanonicalDirections(spec.AccessDirections)
 	frozen.SideGussetDepth = copyLength(spec.SideGussetDepth)
+	frozen.BottomGussetDepth = copyLength(spec.BottomGussetDepth)
+	if frozen.BagOrientation == "" {
+		frozen.BagOrientation = BagFlat
+	}
 	if spec.PalletOverhangLimit != nil {
 		limit := *spec.PalletOverhangLimit
 		frozen.PalletOverhangLimit = &limit
@@ -223,8 +237,8 @@ func validateContainer(spec ContainerSpec) error {
 		if err := requireBagFields(spec); err != nil {
 			return err
 		}
-	} else if spec.SideGussetDepth != nil {
-		return refusal.New("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag")
+	} else if err := refuseGussetFields(spec); err != nil {
+		return err
 	}
 	if spec.PalletOverhangLimit != nil {
 		if err := requirePalletFields(spec); err != nil {
@@ -304,26 +318,57 @@ func firstRefused(owner string, fields []namedPresence) error {
 	return nil
 }
 
-// requireGussetRule: a gusseted bag's side gusset is required, positive and no deeper than
-// the bag is wide, since a deeper fold would have no flat sheet left to fold from. A flat bag
-// takes none. O(1).
-func requireGussetRule(spec ContainerSpec) error {
-	gusseted := spec.DeformableBoundary == GussetedBag
-	if spec.SideGussetDepth == nil {
-		if gusseted {
-			return refusal.New("missing_field", "a gusseted_bag requires side_gusset_depth")
+// refuseGussetFields: gusset depths and a standing orientation describe a gusseted bag and
+// nothing else. O(1).
+func refuseGussetFields(spec ContainerSpec) error {
+	for _, field := range []namedPresence{
+		{"side_gusset_depth", spec.SideGussetDepth != nil},
+		{"bottom_gusset_depth", spec.BottomGussetDepth != nil},
+		{"orientation", spec.BagOrientation != "" && spec.BagOrientation != BagFlat},
+	} {
+		if field.present {
+			return refusal.New("not_allowed", field.name+" requires deformable_boundary gusseted_bag")
 		}
-		return nil
 	}
-	if !gusseted {
-		return refusal.New("not_allowed", "side_gusset_depth requires deformable_boundary gusseted_bag")
+	return nil
+}
+
+// requireGussetRule: a gusseted bag declares a side gusset, a bottom gusset or both, each
+// positive. A side gusset is no deeper than the bag is wide and a bottom one no deeper than
+// twice its length: a deeper fold would have no flat sheet left to fold from. Standing needs a
+// bottom gusset to stand on. A flat bag takes none of them. O(1).
+func requireGussetRule(spec ContainerSpec) error {
+	if spec.DeformableBoundary != GussetedBag {
+		return refuseGussetFields(spec)
 	}
-	depth := spec.SideGussetDepth.Ticks()
-	if depth <= 0 {
-		return refusal.New("invalid_value", "side_gusset_depth must be positive")
+	if spec.SideGussetDepth == nil && spec.BottomGussetDepth == nil {
+		return refusal.New("missing_field", "a gusseted_bag requires side_gusset_depth")
 	}
-	if depth > spec.InnerDimensions.Width().Ticks() {
-		return refusal.New("invalid_value", "side_gusset_depth exceeds inner_dimensions width")
+	inner := spec.InnerDimensions
+	for _, gusset := range []struct {
+		name  string
+		depth *units.Length
+		limit int64
+		what  string
+	}{
+		{"side_gusset_depth", spec.SideGussetDepth, inner.Width().Ticks(), "inner_dimensions width"},
+		{"bottom_gusset_depth", spec.BottomGussetDepth, 2 * inner.Length().Ticks(), "twice inner_dimensions length"},
+	} {
+		if gusset.depth == nil {
+			continue
+		}
+		if gusset.depth.Ticks() <= 0 {
+			return refusal.New("invalid_value", gusset.name+" must be positive")
+		}
+		if gusset.depth.Ticks() > gusset.limit {
+			return refusal.New("invalid_value", gusset.name+" exceeds "+gusset.what)
+		}
+	}
+	if spec.BagOrientation != "" && !containsString(BagOrientations, spec.BagOrientation) {
+		return refusal.New("not_allowed", "orientation must be one of "+pyrepr.StringList(BagOrientations))
+	}
+	if spec.BagOrientation == BagStanding && spec.BottomGussetDepth == nil {
+		return refusal.New("missing_field", "bottom_gusset_depth is required when orientation is standing")
 	}
 	return nil
 }

@@ -8,7 +8,7 @@ import (
 )
 
 // The cases in testdata/reference-cases.json were produced by the reference engine's units
-// module at v1.0.0; every conversion and rendering here must agree with it exactly.
+// module at v1.0.0, their outcomes regenerated at v1.11.0; every conversion and rendering here must agree with it exactly.
 type referenceCases struct {
 	Conversions []struct {
 		Kind     string          `json:"kind"`

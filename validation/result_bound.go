@@ -40,6 +40,8 @@ var boundOrders = map[string][]boundKey{
 	"maximum_value":         keys(0, "value_forgone", 1, 2, 3),
 	"open_dimension_height": keys(0, "achieved_height", 1, 2, 3),
 	"maximum_volume":        keys("unpacked_volume_ppm", 0, 1, 2, 3),
+	shippingCostName:        keys(0, billedWeightKey, 1, 3, 4),
+	"lowest_landed_cost":    keys(0, landedChargeKey, 1, 3, 4),
 }
 
 // The one refusal predicate's two ceilings.
@@ -305,14 +307,10 @@ func boundInputs(context *checkContext) (volumes, weights []valueRun, shrinks bo
 		shrinks = shrinks || (quantity.Sign() > 0 && (spec.nestingHeight != nil ||
 			isText(spec.shapeType, "convex_hull") || isText(spec.shapeType, "compressible")))
 	}
-	scale := bi(scoreScale)
 	for _, value := range context.containers.values {
 		spec := value.(*containerSpec)
-		volume := spec.volume()
-		scaled := bi(ratioPPM(spec.voidFillReserveRatio))
-		reserved := add(mul(floorQuo(volume, scale), scaled), floorQuo(mul(mod(volume, scale), scaled), scale))
-		containers = append(containers, boundContainer{innerVolume: volume, baseArea: mul(spec.inner[0], spec.inner[1]),
-			height: spec.inner[2], usable: sub(volume, reserved), costMinor: spec.costMinor, payload: spec.maxPayload,
+		containers = append(containers, boundContainer{innerVolume: spec.volume(), baseArea: mul(spec.inner[0], spec.inner[1]),
+			height: spec.inner[2], usable: usableVolume(spec), costMinor: spec.costMinor, payload: spec.maxPayload,
 			maxItems: spec.maxItems, quantity: spec.quantity})
 	}
 	return sortedRuns(volumes), sortedRuns(weights), shrinks, containers
@@ -344,10 +342,19 @@ func statedBound(request, status interface{}, context *checkContext) ([]*big.Int
 	if bound == nil {
 		return nil, "the request is past a declared ceiling"
 	}
+	var billed *big.Int
+	if isBilledObjective(objective) {
+		billed = billedTerm(objective, get(request, "configuration", newJSONObject()), context, volumes, weights, shrinks, bound)
+		if billed == nil {
+			return nil, "no priceable inventory carries a packing that attains the count bound"
+		}
+	}
 	ordered := make([]*big.Int, len(order))
 	for index, key := range order {
 		ordered[index] = bound[key.position]
-		if key.term != "" {
+		if key.term == billedWeightKey || key.term == landedChargeKey {
+			ordered[index] = billed
+		} else if key.term != "" {
 			ordered[index] = objectiveTerm(key.term, context, volumes, shrinks, containers, bound[0])
 		}
 		if ordered[index].Cmp(maxBoundValue) > 0 {

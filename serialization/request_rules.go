@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/packvium/packvium-go/domain"
+	"github.com/packvium/packvium-go/hull"
 	"github.com/packvium/packvium-go/internal/admission"
 	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/orientation"
@@ -491,12 +492,26 @@ func checkItem(raw interface{}, where, unit string) error {
 		{"accepts_stacking_groups", stackingGroupNames},
 		{"allowed_rotations", func(value interface{}, field string) error { return allowedRotations(value, field, item) }},
 		{"ground_contact_rule", groundContactRule}, {"shape_type", shapeTypeRule},
+		{"hull_vertices", hullVertexCount},
 		// The fields the request schema types boolean, in schema order.
 		{"keep_upright", boolean}, {"stackable", boolean}, {"must_be_on_floor", boolean},
 	}); err != nil {
 		return err
 	}
 	return rotationAfterKeepUpright(item, where)
+}
+
+// hullVertexCount reads only the count: the cap exists so no per-vertex work runs on an
+// oversized hull. O(1).
+func hullVertexCount(raw interface{}, field string) error {
+	vertices, err := listAt(raw, field)
+	if err != nil {
+		return err
+	}
+	if len(vertices) > hull.MaximumVertices {
+		return refusal("above_maximum", field, "must have at most "+strconv.Itoa(hull.MaximumVertices)+" vertices")
+	}
+	return nil
 }
 
 // allowedRotations holds each code to the item's vocabulary: all 24 for a hull, the six legacy
@@ -645,7 +660,7 @@ var bagExclusions = []string{"obstacles", "axles", "access_directions", "max_sta
 	"outer_dimensions", "void_fill_reserve_ratio", "made_to_measure", "pallet_overhang_limit"}
 
 // checkDeformableBoundary reads the boundary object top to bottom (kind, unknown keys, the
-// gusset), then the container fields a bag refuses. O(1).
+// gussets, the orientation), then the container fields a bag refuses. O(1).
 func checkDeformableBoundary(container map[string]interface{}, raw interface{}, field, where, unit string,
 	room [3]*big.Int) error {
 	boundary, err := objectAt(raw, field)
@@ -662,17 +677,13 @@ func checkDeformableBoundary(container map[string]interface{}, raw interface{}, 
 	gusseted := kind == domain.GussetedBag
 	known := []string{"kind"}
 	if gusseted {
-		known = append(known, "side_gusset_depth")
+		known = gussetedBagFields
 	}
 	if err := knownFields(boundary, field, known); err != nil {
 		return err
 	}
 	if gusseted {
-		depth, err := required(boundary, "side_gusset_depth", field)
-		if err != nil {
-			return err
-		}
-		if err := checkSideGussetDepth(depth, field+"/side_gusset_depth", unit, room); err != nil {
+		if err := checkGussetedBag(boundary, field, unit, room); err != nil {
 			return err
 		}
 	}
@@ -684,9 +695,46 @@ func checkDeformableBoundary(container map[string]interface{}, raw interface{}, 
 	return nil
 }
 
-// checkSideGussetDepth holds a gusset to a length, positive once read in ticks, and no deeper
-// than the bag's inner width. O(1).
-func checkSideGussetDepth(value interface{}, field, unit string, room [3]*big.Int) error {
+// gussetedBagFields are the keys a gusseted bag's boundary may carry.
+var gussetedBagFields = []string{"bottom_gusset_depth", "kind", "orientation", "side_gusset_depth"}
+
+// checkGussetedBag holds the side gusset, then the bottom one, each a positive length within
+// its fold; with neither, the side gusset is reported missing. Then the orientation, and a
+// standing bag's bottom gusset. O(1).
+func checkGussetedBag(boundary map[string]interface{}, field, unit string, room [3]*big.Int) error {
+	side, bottom := boundary["side_gusset_depth"], boundary["bottom_gusset_depth"]
+	if side == nil && bottom == nil {
+		_, err := required(boundary, "side_gusset_depth", field)
+		return err
+	}
+	if side != nil {
+		if err := checkGussetDepth(side, field+"/side_gusset_depth", room[1], "exceeds inner_dimensions width", unit); err != nil {
+			return err
+		}
+	}
+	if bottom != nil {
+		twiceLength := new(big.Int).Lsh(room[0], 1)
+		if err := checkGussetDepth(bottom, field+"/bottom_gusset_depth", twiceLength,
+			"exceeds twice inner_dimensions length", unit); err != nil {
+			return err
+		}
+	}
+	orientation := boundary["orientation"]
+	if orientation == nil {
+		return nil
+	}
+	if err := oneOf(domain.BagOrientations)(orientation, field+"/orientation"); err != nil {
+		return err
+	}
+	if orientation == domain.BagStanding && bottom == nil {
+		return refusal("missing_field", field+"/bottom_gusset_depth", "is required when orientation is standing")
+	}
+	return nil
+}
+
+// checkGussetDepth holds a gusset to a length, positive once read in ticks, and no deeper
+// than its fold allows. O(1).
+func checkGussetDepth(value interface{}, field string, deepest *big.Int, tooDeep, unit string) error {
 	depth, err := measureTicks(lengthMeasure, value, field, unit)
 	if err != nil {
 		return err
@@ -694,8 +742,8 @@ func checkSideGussetDepth(value interface{}, field, unit string, room [3]*big.In
 	if depth.Sign() == 0 {
 		return refusal("invalid_value", field, "must be positive")
 	}
-	if depth.Cmp(room[1]) > 0 {
-		return refusal("invalid_value", field, "exceeds inner_dimensions width")
+	if depth.Cmp(deepest) > 0 {
+		return refusal("invalid_value", field, tooDeep)
 	}
 	return nil
 }
@@ -887,12 +935,22 @@ func checkRateTable(raw interface{}, where string, currency *string) error {
 			}
 		}
 	}
-	return checkFields(table, where, []fieldRule{
+	if err := checkFields(table, where, []fieldRule{
 		{"minimum_charge_minor", atLeast(0)}, {"fuel_surcharge_permille", atLeast(0)},
 		{"currency", func(value interface{}, field string) error {
 			return admission.RateTableCurrency(value, field, currency)
 		}},
-	})
+	}); err != nil {
+		return err
+	}
+	prices, _ := table["prices_minor"].([]interface{})
+	exact := make([]int64, len(prices))
+	for index, price := range prices {
+		exact[index], _ = canonicaljson.Integer(price)
+	}
+	minimum, _ := canonicaljson.Integer(table["minimum_charge_minor"])
+	permille, _ := canonicaljson.Integer(table["fuel_surcharge_permille"])
+	return admission.TopBracketLanded(exact, minimum, permille, where)
 }
 
 // checkObstacles holds every obstacle, and each of its additional boxes, to the rules of a

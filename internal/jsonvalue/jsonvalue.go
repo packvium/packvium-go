@@ -302,8 +302,37 @@ func Text(value interface{}) string {
 	case nil:
 		return "None"
 	}
+	if text, isContainer := containerRepr(value); isContainer {
+		return text
+	}
 	encoded, _ := Canonical(value)
 	return encoded
+}
+
+// containerRepr is the reference's repr() of a decoded list or object, which is also its
+// str(). Decoding does not keep an object's key order, so keys are written in code-point
+// order, which is the order the reference holds them in whenever the request wrote them so.
+func containerRepr(value interface{}) (string, bool) {
+	switch typed := value.(type) {
+	case []interface{}:
+		parts := make([]string, len(typed))
+		for index, element := range typed {
+			parts[index] = Repr(element)
+		}
+		return "[" + strings.Join(parts, ", ") + "]", true
+	case map[string]interface{}:
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for index, key := range keys {
+			parts[index] = pyrepr.String(key) + ": " + Repr(typed[key])
+		}
+		return "{" + strings.Join(parts, ", ") + "}", true
+	}
+	return "", false
 }
 
 // Repr quotes a decoded value in a message the way the reference's repr() does for scalars.
@@ -322,6 +351,9 @@ func Repr(value interface{}) string {
 		return fmt.Sprint(typed)
 	case float64:
 		return FloatRepr(typed)
+	}
+	if text, isContainer := containerRepr(value); isContainer {
+		return text
 	}
 	return fmt.Sprintf("%v", value)
 }

@@ -8,8 +8,8 @@ It accepts the same requests as every Packvium engine. Python, PHP, Java, .NET a
 The reference engine is the Python package, `packvium`; every release of this module is
 checked against its results byte for byte.
 
-> **Version 1.10.0.** This release corresponds to Packvium 1.10.0 in the other languages, and
-> it was checked against the 1.10.0 conformance corpus: every packing request, every commerce case, the
+> **Version 1.11.0.** This release corresponds to Packvium 1.11.0 in the other languages, and
+> it was checked against the 1.11.0 conformance corpus: every packing request, every commerce case, the
 > execution plan and operational artifact of every expected result, every structured request
 > error, every plan-revision case and every result-validation case. Field names, status codes and the objective vector stay
 > the same for all of 1.x.
@@ -24,6 +24,7 @@ checked against its results byte for byte.
 - [The optimality bound and gap](#the-optimality-bound-and-gap)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
 - [Pallet overhang, gusseted bags and currency](#pallet-overhang-gusseted-bags-and-currency)
+- [The money ceiling, the measure grammar and the hull cap](#the-money-ceiling-the-measure-grammar-and-the-hull-cap)
 - [Placement ids and rotations](#placement-ids-and-rotations)
 - [Nested packing](#nested-packing)
 - [Commerce](#commerce)
@@ -44,7 +45,7 @@ checked against its results byte for byte.
 ## Install
 
 ```bash
-go get github.com/packvium/packvium-go@v1.10.0
+go get github.com/packvium/packvium-go@v1.11.0
 ```
 
 Go 1.13 or newer. The module is checked on a real Go 1.13 toolchain, so projects that
@@ -305,8 +306,8 @@ An item left out because no container of a fitting type is left reports
 
 ## The optimality bound and gap
 
-Under the `default`, `lowest_cost`, `maximum_value`, `open_dimension_height` and
-`maximum_volume` objectives every result, and every entry in `alternatives`, states how far its score can be from the best any packing of the request
+Under every objective (`default`, `lowest_cost`, `shipping_cost`, `lowest_landed_cost`,
+`maximum_value`, `open_dimension_height` and `maximum_volume`) every result, and every entry in `alternatives`, states how far its score can be from the best any packing of the request
 could reach. The bound is computed once per pack from the request alone (every item,
 fixed placements included, and every container type), before any solver runs, so whether a
 result carries one never depends on the solver that won or on the clock.
@@ -325,10 +326,22 @@ result carries one never depends on the solver that won or on the clock.
   any packing leaving that many items behind must forgo, `open_dimension_height` the least
   summed stack height, and `maximum_volume` the least unpacked share of the requested volume;
   each is computed in O(t log t + c) for t item types and c container types.
-- The fields are withheld, and the request is still answered, for the two weight-priced
-  objectives (`shipping_cost`, `lowest_landed_cost`), a
-  custom solution scorer (`packer.NewWith`), a made-to-measure container, or a request whose
-  sums pass the declared ceiling. An absent `lower_bound` makes no claim either way.
+- `shipping_cost` and `lowest_landed_cost` add the least billed weight, or the least carrier
+  charge, of any packing that opens that many containers and leaves that many items behind.
+  Every opened container bills at least the larger of its tare and its dimensional weight
+  (its declared outer size, else its inner size; 0 for a bag, whose package can be smaller),
+  and at least its tare plus what it carries. For the landed charge, a container reaches only
+  the rate-table brackets its own floor fits in, and each bracket carries at most its weight
+  less the tare, its payload limit and what fits its usable volume and `max_items`; the bound
+  is the largest of the cheapest reachable charges over the opened containers and the cheapest
+  fractional cover of the placed weight and of the placed count. It is computed exactly, in
+  O(c b t + c b log(c b)) for c container types, b brackets each and t item types.
+- The fields are withheld, and the request is still answered, for a custom solution scorer
+  (`packer.NewWith`), a made-to-measure container, a weight-priced objective whose containers
+  cannot carry a packing that attains the count bound at any price, or a request whose sums pass
+  the declared ceiling. (A weight-priced objective without `dimensional_weight_divisor` is
+  refused, not answered.) An absent `lower_bound` makes no claim either
+  way.
 
 ```go
 var request map[string]interface{}
@@ -354,7 +367,33 @@ fmt.Println(optimality["gap_key"], optimality["absolute_gap"], optimality["relat
 
 Eight 100 mm cubes in a 200 mm box attain their bound: that result is `optimal`, with
 `lower_bound` `[0 1 0 0 1000000]` and no gap. In Go the same numbers come from
-`algorithm.ObjectiveBoundFor` and `algorithm.StatementOf`. A caller that treats only
+`algorithm.ObjectiveBoundForConfig` (or `algorithm.ObjectiveBoundFor` for an objective that is
+not weight-priced) and `algorithm.StatementOf`.
+
+```go
+// The same books under shipping_cost, in a box with a 120 g tare.
+err = json.Unmarshal([]byte(`{
+  "configuration": {"objective": "shipping_cost", "dimensional_weight_divisor": 5000,
+                    "dimensional_weight_length_unit": "cm", "dimensional_weight_weight_unit": "kg"},
+  "items": [{"id": "book", "quantity": 4, "weight": "450 g",
+             "dimensions": {"length": "210", "width": "140", "height": "30"}}],
+  "containers": [{"id": "box", "tare_weight": "120 g",
+                  "inner_dimensions": {"length": "400", "width": "300", "height": "250"}}]
+}`), &request)
+if err != nil {
+	log.Fatal(err)
+}
+result, err = serialization.Pack(request)
+if err != nil {
+	log.Fatal(err)
+}
+optimality = result["optimality"].(map[string]interface{})
+fmt.Println(result["score"])           // [0 48000000000 1 882400 840000]
+fmt.Println(optimality["lower_bound"]) // [0 48000000000 1 882400 117600]
+```
+
+The box bills 6 kg of dimensional weight, which no packing can go below, so the billed weight
+attains its bound and the gap moves on to the unused volume. A caller that treats only
 `feasible` as success must accept `optimal` as well.
 
 ## Boxes cut to measure, flat bags and stacking groups
@@ -431,6 +470,40 @@ is a flat bag whose sides fold out: its width rule reads `b + c <= W + G` instea
 `b + c <= W`, and everything else is the flat bag's. In Go it is
 `DeformableBoundary: domain.GussetedBag` with `SideGussetDepth`.
 
+A gusseted bag may also have a **bottom gusset**, `bottom_gusset_depth: K` (at most twice the
+length), alone or with a side gusset; its length rule then reads `2(a + c) <= 2L + K`. With
+`orientation: "standing"` the bag is a pouch standing on that gusset: it is packed upright in a
+`W x H x L` frame, its rules read `2(b + c) <= 2L + K` and `a + b <= W + G`, and
+`inner_dimensions` still reports the declared size. A standing bag needs a bottom gusset. In Go
+these are `ContainerSpec.BottomGussetDepth` and `ContainerSpec.BagOrientation`
+(`domain.BagFlat`, the default, or `domain.BagStanding`); `Container.Girth` gives both rules.
+
+```go
+mm := units.TicksPerMM
+bottom := units.MustLength(60 * mm)
+pouch, err := domain.NewContainer(domain.ContainerSpec{ID: "pouch", DeformableBoundary: domain.GussetedBag,
+	BottomGussetDepth: &bottom, BagOrientation: domain.BagStanding,
+	InnerDimensions: domain.MustDimensions(300*mm, 150*mm, 100*mm)})
+if err != nil {
+	log.Fatal(err)
+}
+bottle := domain.NewItemSpec("bottle", domain.MustDimensions(50*mm, 50*mm, 150*mm))
+bottle.Quantity = 3
+bottle.AllowedRotations = []domain.Rotation{domain.LWH}
+bottles, err := domain.NewItem(bottle)
+if err != nil {
+	log.Fatal(err)
+}
+fast, _ := config.New(config.Default(config.Fast))
+result, err := packer.New(fast, nil).Pack([]*domain.Item{bottles}, []*domain.Container{pouch})
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(len(result.Containers), len(result.Containers[0].Placements())) // 2 2
+```
+
+Two upright bottles fit one standing pouch, so the third opens a second.
+
 A request may declare its **currency**, an ISO 4217 code such as `"EUR"`, and so may each
 `rate_table`. The result and every alternative echo it as `currency`; it is never scored and
 never converted. A rate table priced in another currency than the request, or one that states
@@ -461,6 +534,35 @@ for _, placement := range packed.Placements() {
 The panels overhang 30 mm at each end, so the pallet is billed 1260 mm long.
 [`examples/constraints`](examples/constraints) loads a pallet that needs its overhang and
 one that does not; [`examples/shapes`](examples/shapes) fills a flat and a gusseted pouch.
+
+## The money ceiling, the measure grammar and the hull cap
+
+Every Packvium engine reads the same numbers the same way.
+
+- **One money ceiling, 2^53 - 1 minor units.** A `rate_table` whose top bracket, with its
+  minimum charge and fuel surcharge, prices above it is `above_maximum` at
+  `/containers/<n>/rate_table`, on the JSON path and on the object path alike. A commerce quote
+  refuses the first amount above it, in the order the quote reports them, with
+  `quote amount <n> is above 9007199254740991 and cannot be represented exactly`. A plan
+  revision refuses a made-to-measure stock box whose price would pass it.
+- **One measure grammar.** A measure is an integer, a decimal (`12.5`), a fraction (`3/4`) or a
+  mixed number (`1 1/2`) in ASCII digits, optionally followed by a unit, or the
+  `{"value": ..., "unit": ...}` object. Exponents (`1e2`), digit separators (`1_00`),
+  non-ASCII digits, a bare leading or trailing point (`.5`, `5.`), hexadecimal and spelt-out
+  units (`100 millimeters`) are refused. A decimal may carry at most 18 fractional digits.
+- **At most 32 hull vertices.** A longer `hull_vertices` list is `above_maximum`.
+- **Integral floats are integers.** `effort_budget` limits and `tag_limits` written as `1000.0`
+  are read as the integer they equal.
+
+```go
+_, err = serialization.Pack(map[string]interface{}{
+	"items": []interface{}{map[string]interface{}{"id": "a", "quantity": int64(1),
+		"dimensions": map[string]interface{}{"length": "1e2", "width": "10", "height": "10"}}},
+	"containers": []interface{}{map[string]interface{}{"id": "box",
+		"inner_dimensions": map[string]interface{}{"length": "400", "width": "300", "height": "250"}}},
+})
+fmt.Println(err) // invalid_request: /items/0/dimensions/length: must be a measure
+```
 
 ## Placement ids and rotations
 
@@ -790,6 +892,8 @@ output uses the notation shared by every Packvium language.
 | Example | What it shows | Run it |
 | --- | --- | --- |
 | [`basic`](examples/basic) | The smallest useful call: items go in and placements come out. | `go run ./examples/basic` |
+| [`checkout`](examples/checkout) | A shop's checkout: map product rows and a cart onto a request, and read the parcels back. | `go run ./examples/checkout` |
+| [`fulfilment`](examples/fulfilment) | A warehouse job: choose the carrier service a policy allows, pack, check the plan with the validator, and price every parcel. | `go run ./examples/fulfilment` |
 | [`objectives`](examples/objectives) | Six of the seven objectives (all but `maximum_volume`), each on a load where it chooses differently. | `go run ./examples/objectives` |
 | [`constraints`](examples/constraints) | Upright-only, floor-only, top-load limits and tags, and how to read why an item was refused. | `go run ./examples/constraints` |
 | [`units`](examples/units) | Why there are no floats: fractional inches, exact ticks, and a refusal caused by a single tick. | `go run ./examples/units` |
@@ -866,8 +970,8 @@ places, none of which shows up in the conformance corpus:
 
 ## Versions and milestones
 
-The module's versions follow the Packvium releases: 1.10.0 here answers every request the way
-Packvium 1.10.0 does in the other languages. Within 1.x, field names, status codes and the
+The module's versions follow the Packvium releases: 1.11.0 here answers every request the way
+Packvium 1.11.0 does in the other languages. Within 1.x, field names, status codes and the
 objective vector do not change. What each release added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Testing

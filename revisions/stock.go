@@ -259,7 +259,15 @@ func stockBox(request, machine map[string]interface{}, stockID string, inner [3]
 	box["inner_dimensions"] = tickBox(innerTicks)
 	box["outer_dimensions"] = tickBox(outer)
 	cost := domain.PerSquareMetre(price, area)
-	box["cost_minor"] = cost.Add(cost, big.NewInt(fee))
+	cost.Add(cost, big.NewInt(fee))
+	// A cut box larger than its machine's own declared size can pass 2^53 - 1, which
+	// JavaScript cannot hold exactly; refused in the wording of the admission rule.
+	if cost.Cmp(big.NewInt(canonicaljson.MaxExactMagnitude)) > 0 {
+		return nil, refuse("invalid_revision",
+			"a made-to-measure container's cost_per_square_metre_minor prices the largest box above %d",
+			canonicaljson.MaxExactMagnitude)
+	}
+	box["cost_minor"] = cost
 	box["tare_weight"] = map[string]interface{}{"value": tare.Add(tare, big.NewInt(declaredTare)).String(), "unit": "ticks"}
 	return box, nil
 }

@@ -40,16 +40,21 @@ func (q Quantity) Text() string { return q.text }
 // express.
 const MaxFractionDigits = 18
 
-// maxDecimalExponent mirrors the reference decimal context's exponent range, so an
-// exponent no reference operation could carry is refused instead of expanded.
-const maxDecimalExponent = 999_999
+// significantDigits is how many significant digits a measure keeps before it saturates at
+// 10^significantDigits: past that it is far above every admitted maximum (2^53 - 1 ticks is
+// sixteen digits), so its exact value cannot change the verdict.
+const significantDigits = 64
+
+// The one measure grammar every engine shares: an optional sign and ASCII digits, with an
+// optional fraction part holding a digit on each side of the point; or `n/d`; or a mixed
+// `w n/d`. Spaces inside a fraction are ASCII whitespace. No exponent, underscore, bare `.5`
+// or `5.`, hexadecimal or non-ASCII digit.
+const asciiSpace = `[\t\n\v\f\r ]`
 
 var (
-	mixedPattern  = regexp.MustCompile(`^([+-]?` + digitClass + `+)` + spaceClass + `+(` + digitClass + `+)` + spaceClass + `*/` + spaceClass + `*(` + digitClass + `+)$`)
-	simplePattern = regexp.MustCompile(`^([+-]?` + digitClass + `+)` + spaceClass + `*/` + spaceClass + `*(` + digitClass + `+)$`)
-	plainDecimal  = regexp.MustCompile(`^[+-]?` + digitClass + `+(?:\.(` + digitClass + `+))?$`)
-	decimalSyntax = regexp.MustCompile(`^([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?$`)
-	specialSyntax = regexp.MustCompile(`(?i)^[+-]?(?:inf|infinity|s?nan[0-9]*)$`)
+	mixedPattern  = regexp.MustCompile(`^[+-]?([0-9]+)` + asciiSpace + `+([0-9]+)` + asciiSpace + `*/` + asciiSpace + `*([0-9]+)$`)
+	simplePattern = regexp.MustCompile(`^[+-]?([0-9]+)` + asciiSpace + `*/` + asciiSpace + `*([0-9]+)$`)
+	plainDecimal  = regexp.MustCompile(`^[+-]?([0-9]+)(?:\.([0-9]+))?$`)
 )
 
 // ErrDecimalSyntax reports text that is not a number at all; a quantity's refusal wraps it.
@@ -63,30 +68,43 @@ func (q Quantity) Rational() (*big.Rat, error) {
 	return parseRational(q.text)
 }
 
+// parseRational reads the measure grammar in time linear in the length of the text.
 func parseRational(raw string) (*big.Rat, error) {
-	text := strings.ReplaceAll(stripReferenceSpace(raw), " ", " ")
+	text := strings.ReplaceAll(stripReferenceSpace(raw), "\u00a0", " ")
+	negative := strings.HasPrefix(text, "-")
 	if groups := mixedPattern.FindStringSubmatch(text); groups != nil {
-		whole, numerator, denominator := mustInt(groups[1]), mustInt(groups[2]), mustInt(groups[3])
+		whole, numerator, denominator := digits(groups[1]), digits(groups[2]), digits(groups[3])
 		// The sign comes from the written text, not from the value of the whole part, so
 		// "-0 1/2" is minus one half rather than plus one half.
-		magnitude := new(big.Int).Mul(new(big.Int).Abs(whole), denominator)
+		magnitude := new(big.Int).Mul(whole, denominator)
 		magnitude.Add(magnitude, numerator)
-		if strings.HasPrefix(text, "-") {
-			magnitude.Neg(magnitude)
-		}
-		return fraction(magnitude, denominator)
+		return fraction(signed(magnitude, negative), denominator)
 	}
 	if groups := simplePattern.FindStringSubmatch(text); groups != nil {
-		return fraction(mustInt(groups[1]), mustInt(groups[2]))
+		return fraction(signed(digits(groups[1]), negative), digits(groups[2]))
 	}
-	if groups := plainDecimal.FindStringSubmatch(text); groups != nil && len([]rune(groups[1])) > MaxFractionDigits {
+	groups := plainDecimal.FindStringSubmatch(text)
+	if groups == nil {
+		return nil, refusal.Wrap("wrong_type", "invalid decimal or fraction: "+text, ErrDecimalSyntax)
+	}
+	places := groups[2]
+	if len(places) > MaxFractionDigits {
 		return nil, refusal.New("wrong_type", "decimal has more fractional digits than a tick can distinguish")
 	}
-	value, err := parseDecimal(text)
-	if err == ErrDecimalSyntax {
-		return nil, refusal.Wrap("wrong_type", "invalid decimal or fraction: "+text, err)
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(len(places))), nil)
+	magnitude := new(big.Int).Mul(digits(groups[1]), scale)
+	if places != "" {
+		fractional, _ := new(big.Int).SetString(places, 10)
+		magnitude.Add(magnitude, fractional)
 	}
-	return value, err
+	return new(big.Rat).SetFrac(signed(magnitude, negative), scale), nil
+}
+
+func signed(magnitude *big.Int, negative bool) *big.Int {
+	if negative {
+		magnitude.Neg(magnitude)
+	}
+	return magnitude
 }
 
 func fraction(numerator, denominator *big.Int) (*big.Rat, error) {
@@ -96,43 +114,19 @@ func fraction(numerator, denominator *big.Int) (*big.Rat, error) {
 	return new(big.Rat).SetFrac(numerator, denominator), nil
 }
 
-func mustInt(digits string) *big.Int {
-	value, ok := new(big.Int).SetString(asciiDigits(digits), 10)
+// digits reads a run of ASCII digits, saturated at 10^significantDigits past that many
+// significant digits; leading zeros are not significant. O(len(text)), so a measure of
+// thousands of digits costs no more than reading it.
+func digits(text string) *big.Int {
+	significant := strings.TrimLeft(text, "0")
+	if len(significant) > significantDigits {
+		return new(big.Int).Exp(big.NewInt(10), big.NewInt(significantDigits), nil)
+	}
+	value, ok := new(big.Int).SetString("0"+significant, 10)
 	if !ok {
-		panic("units: digit run did not parse: " + digits)
+		panic("units: digit run did not parse: " + text)
 	}
 	return value
-}
-
-// parseDecimal reads a decimal literal the way the reference decimal constructor does:
-// surrounding whitespace and every underscore are ignored, any Unicode decimal digit
-// counts, and infinities and NaNs parse but have no exact value.
-func parseDecimal(raw string) (*big.Rat, error) {
-	text := asciiDigits(strings.ReplaceAll(stripReferenceSpace(raw), "_", ""))
-	if specialSyntax.MatchString(text) {
-		return nil, fmt.Errorf("cannot convert %s to an exact rational", text)
-	}
-	groups := decimalSyntax.FindStringSubmatch(text)
-	if groups == nil {
-		return nil, ErrDecimalSyntax
-	}
-	integerDigits, fractionDigits := groups[2], groups[3]
-	if groups[4] != "" {
-		fractionDigits = groups[4]
-	}
-	exponent := 0
-	if groups[5] != "" {
-		parsed, ok := new(big.Int).SetString(groups[5], 10)
-		if !ok || !parsed.IsInt64() || parsed.Int64() > maxDecimalExponent || parsed.Int64() < -maxDecimalExponent {
-			return nil, errors.New("decimal exponent out of range")
-		}
-		exponent = int(parsed.Int64())
-	}
-	coefficient := mustInt(integerDigits + fractionDigits)
-	if groups[1] == "-" {
-		coefficient.Neg(coefficient)
-	}
-	return scaleByPowerOfTen(coefficient, exponent-len(fractionDigits)), nil
 }
 
 func scaleByPowerOfTen(coefficient *big.Int, exponent int) *big.Rat {
