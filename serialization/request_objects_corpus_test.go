@@ -146,9 +146,11 @@ var weightFields = []string{"item.weight", "item.max_top_load", "container.tare_
 func init() {
 	for _, name := range []string{"item-side-whole-beyond-exact", "item-side-beyond-native-integers",
 		"item-side-vast-mixed-fraction", "item-side-vast-with-a-unit-suffix",
-		"item-side-5000-digits", "item-side-5000-digit-numerator"} {
+		"item-side-5000-digits", "item-side-5000-digit-numerator", "item-length-json-number-1e21"} {
 		typedOnly[name] = beyondInt64
 	}
+	differentOnPurpose["item-weight-json-number-beyond-i64"] = "a JSON number past 2^53 - 1 is a rule of the " +
+		"JSON text; an object holds the exact integer"
 	for _, field := range weightFields {
 		typedOnly[field+"=2^63 ticks"] = beyondInt64
 		differentOnPurpose[field+"=2^53 as a number"] = "a JSON number past 2^53 - 1 is a rule of the " +
@@ -193,9 +195,9 @@ var differentOnPurpose = map[string]string{
 }
 
 // skipped is pinned, so the skip set cannot grow without this line changing too: the
-// reference's 108 but the two units-length cases Go refuses alike on both paths, and the 41
+// reference's 109 but the two units-length cases Go refuses alike on both paths, and the 42
 // typedOnly.
-const skipped = 147
+const skipped = 149
 
 type corpusCase struct {
 	name    string
@@ -206,7 +208,7 @@ func requestErrorCorpus(t *testing.T) []corpusCase {
 	t.Helper()
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.11.0"
+		ref = "v1.12.0"
 	}
 	content, err := exec.Command("git", "show", ref+":"+corpusPath).Output()
 	if err != nil {

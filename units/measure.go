@@ -18,7 +18,7 @@ type scale struct {
 }
 
 func newScale(name string, multipliers map[string]int64, suffixAlternation string) scale {
-	pattern := `(?i)^(.+?)` + spaceClass + `*(` + suffixAlternation + `)$`
+	pattern := `^(.+?)` + spaceClass + `*(` + asciiCaseless(suffixAlternation) + `)$`
 	return scale{name: name, multipliers: multipliers, suffix: regexp.MustCompile(pattern)}
 }
 
@@ -27,7 +27,7 @@ func newScale(name string, multipliers map[string]int64, suffixAlternation strin
 func (s scale) multiplier(unit string, strict bool) (int64, error) {
 	key := strings.Map(unicode.ToLower, unit)
 	if !strict {
-		key = stripReferenceSpace(key)
+		key = unitKey(unit)
 	}
 	value, ok := s.multipliers[key]
 	if !ok {
@@ -79,9 +79,9 @@ func (s scale) parse(quantity Quantity, defaultUnit string, rounding Rounding) (
 // parseExact is parse with the tick count unbounded.
 func (s scale) parseExact(quantity Quantity, defaultUnit string, rounding Rounding) (*big.Int, error) {
 	if quantity.IsText() {
-		groups := s.suffix.FindStringSubmatch(stripReferenceSpace(quantity.Text()))
+		groups := s.suffix.FindStringSubmatch(stripASCIISpace(quantity.Text()))
 		if groups != nil {
-			return s.exactTicks(TextQuantity(stripReferenceSpace(groups[1])), groups[2], rounding)
+			return s.exactTicks(TextQuantity(stripASCIISpace(groups[1])), groups[2], rounding)
 		}
 	}
 	return s.exactTicks(quantity, defaultUnit, rounding)

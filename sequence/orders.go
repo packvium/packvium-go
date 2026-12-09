@@ -7,19 +7,37 @@ import (
 	"github.com/packvium/packvium-go/domain"
 )
 
-// lowestRemovable is the lowest index among candidates with nothing remaining resting on it
-// and some allowed direction clear of what remains: deterministic, never iteration order.
-func lowestRemovable(candidates []int, remaining presentSet, graph DependencyGraph, boxes []domain.Box,
-	container domain.Dimensions, directions []string) (int, bool) {
-	for _, index := range candidates {
-		if anyPresent(graph.dependsOn[index], remaining) {
-			continue
-		}
-		if _, clear := clearDirection(index, boxes, remaining, container, directions); clear {
-			return index, true
-		}
+// SafeRemovalOrder is a concrete order the boxes could be removed in, starting from the full
+// scene, without ever moving a still-present box out of the way first. A *SequenceError when
+// none exists, an *InvalidDirectionError for an unknown direction.
+//
+// A real simulation, not a topological sort: an item with nothing above it always has a
+// clear +z path, so with every direction allowed the topmost items are always removable and
+// induction completes the order; only a restricted direction set can deadlock. Each step
+// takes the lowest removable index (deterministic, never iteration order), found by
+// removalSearch in O(n^2 * d) over the whole order for n boxes and d directions.
+func SafeRemovalOrder(boxes []domain.Box, container domain.Dimensions, directions []string) ([]int, error) {
+	if err := domain.ValidateDirections(directions); err != nil {
+		return nil, err
 	}
-	return 0, false
+	search := newRemovalSearch(boxes, container, directions)
+	every := make([]int, len(boxes))
+	for index := range every {
+		every[index] = index
+	}
+	order := make([]int, 0, len(boxes))
+	for len(order) < len(boxes) {
+		chosen, found := search.nextRemovable(every)
+		if !found {
+			return nil, newSequenceError(presentIndexes(search.present))
+		}
+		order = append(order, chosen)
+		search.remove(chosen)
+	}
+	if err := ReplayRemovalOrder(boxes, container, order, directions); err != nil {
+		return nil, err
+	}
+	return order, nil
 }
 
 func presentIndexes(present presentSet) []int {
@@ -32,63 +50,33 @@ func presentIndexes(present presentSet) []int {
 	return indexes
 }
 
-// SafeRemovalOrder is a concrete order the boxes could be removed in, starting from the full
-// scene, without ever moving a still-present box out of the way first. A *SequenceError when
-// none exists, an *InvalidDirectionError for an unknown direction.
-//
-// A real simulation, not a topological sort: an item with nothing above it always has a
-// clear +z path, so with every direction allowed the topmost items are always removable and
-// induction completes the order; only a restricted direction set can deadlock. O(n^3 * d):
-// n steps, each testing up to n candidates against n others in d directions.
-func SafeRemovalOrder(boxes []domain.Box, container domain.Dimensions, directions []string) ([]int, error) {
-	if err := domain.ValidateDirections(directions); err != nil {
-		return nil, err
-	}
-	graph := BuildUnloadingGraph(boxes)
-	present := allPresent(len(boxes))
-	order := make([]int, 0, len(boxes))
-	for len(order) < len(boxes) {
-		remaining := presentIndexes(present)
-		chosen, found := lowestRemovable(remaining, present, graph, boxes, container, directions)
-		if !found {
-			return nil, newSequenceError(remaining)
-		}
-		order = append(order, chosen)
-		present[chosen] = false
-	}
-	if err := ReplayRemovalOrder(boxes, container, order, directions); err != nil {
-		return nil, err
-	}
-	return order, nil
-}
-
 // SafeRouteRemovalOrder is an unloading order that fully empties each stop, in ascending
 // stop order, before the next one starts. stops[i] is box i's stop; nil (or a missing
 // trailing entry) means it is not on the route: never scheduled, present throughout, still
 // a blocker. With every stop nil nothing is scheduled and the order is empty. A
-// *RouteSequenceError names the first stop that cannot be emptied. O(n^3 * d).
+// *RouteSequenceError names the first stop that cannot be emptied. Each step takes the
+// lowest removable index due at the stop; O(n^2 * d) over the route, as SafeRemovalOrder.
 func SafeRouteRemovalOrder(boxes []domain.Box, stops []*int64, container domain.Dimensions,
 	directions []string) ([]int, error) {
 	if err := domain.ValidateDirections(directions); err != nil {
 		return nil, err
 	}
-	graph := BuildUnloadingGraph(boxes)
-	remaining := allPresent(len(boxes))
+	search := newRemovalSearch(boxes, container, directions)
 	var order []int
 	for _, stop := range distinctStops(stops) {
 		var due []int
 		for index := range boxes {
-			if index < len(stops) && stops[index] != nil && *stops[index] == stop {
+			if index < len(stops) && stops[index] != nil && *stops[index] == stop && search.present[index] {
 				due = append(due, index)
 			}
 		}
 		for len(due) > 0 {
-			chosen, found := lowestRemovable(due, remaining, graph, boxes, container, directions)
+			chosen, found := search.nextRemovable(due)
 			if !found {
 				return nil, &RouteSequenceError{stop, sortedCopy(due)}
 			}
 			order = append(order, chosen)
-			remaining[chosen] = false
+			search.remove(chosen)
 			due = without(due, chosen)
 		}
 	}

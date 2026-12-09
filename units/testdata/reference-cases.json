@@ -37535,6 +37535,790 @@
 "unit": "ton",
 "rounding": "nearest",
 "error": "unsupported weight unit: ton"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": " 100",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction:  100"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": " 100 ",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction:  100 "
+},
+{
+"kind": "length",
+"op": "parse",
+"value": " 100",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction:  100"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 ",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 "
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 mm",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 "
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 g",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 g"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "12 1/2",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 200000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "1  1/2",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 24000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100  mm",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100  "
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100\tmm",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100\nmm",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "\t100\t",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "\u000b100",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "\f100",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "\u001c100",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: \u001c100"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "\u001f100",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: \u001f100"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100\n",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "\r\n100",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 kg",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 kg"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 mm",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 g",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 g"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 lb",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 lb"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 in",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 40640000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 Inches",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 40640000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 MM",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 Kg",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 Kg"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 Kg",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 Kg"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 lbſ",
+"unit": "mm",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 lbſ"
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "100 ticks",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 100
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "111111111111111111111111111111/11111111111111111111111111111",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 160000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "1500000000000000000/1000000000000000 in",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 609600000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "150000000000000000000/10000000000000000000 in",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 6096000
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "-1/9999999999999999999999999999999999999999",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 0
+},
+{
+"kind": "length",
+"op": "parse",
+"value": "1/9999999999999999999999999999999999999999",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 0
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "mm",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": " mm ",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": " mm",
+"rounding": "nearest",
+"error": "unsupported length unit:  mm"
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": " mm",
+"rounding": "nearest",
+"error": "unsupported length unit:  mm"
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "\u001cmm",
+"rounding": "nearest",
+"error": "unsupported length unit: \u001cmm"
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "mm\n",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "MM",
+"rounding": "nearest",
+"ticks": 1600000
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": " Inches",
+"rounding": "nearest",
+"ticks": 40640000
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "İn",
+"rounding": "nearest",
+"error": "unsupported length unit: İn"
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "g",
+"rounding": "nearest",
+"error": "unsupported length unit: g"
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": " kg ",
+"rounding": "nearest",
+"error": "unsupported length unit:  kg "
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": " kg",
+"rounding": "nearest",
+"error": "unsupported length unit:  kg"
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "Kg",
+"rounding": "nearest",
+"error": "unsupported length unit: Kg"
+},
+{
+"kind": "length",
+"op": "of",
+"value": "100",
+"unit": "lb",
+"rounding": "nearest",
+"error": "unsupported length unit: lb"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": " 100",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction:  100"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": " 100 ",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction:  100 "
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": " 100",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction:  100"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 ",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 "
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 mm",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 mm"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 g",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 "
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "12 1/2",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 100000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "1  1/2",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 12000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100  mm",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100  mm"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100\tmm",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100\tmm"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100\nmm",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100\nmm"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "\t100\t",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "\u000b100",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "\f100",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "\u001c100",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: \u001c100"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "\u001f100",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: \u001f100"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100\n",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "\r\n100",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 kg",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 mm",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 mm"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 g",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 lb",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 362873896000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 in",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 in"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 Inches",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 Inches"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 MM",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 MM"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 Kg",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 Kg",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 K"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 lbſ",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 100 lbſ"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "100 ticks",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 100
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "111111111111111111111111111111/11111111111111111111111111111",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 80000000
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "1500000000000000000/1000000000000000 in",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 1500000000000000000/1000000000000000 in"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "150000000000000000000/10000000000000000000 in",
+"unit": "g",
+"rounding": "nearest",
+"error": "invalid decimal or fraction: 150000000000000000000/10000000000000000000 in"
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "-1/9999999999999999999999999999999999999999",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 0
+},
+{
+"kind": "weight",
+"op": "parse",
+"value": "1/9999999999999999999999999999999999999999",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 0
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "mm",
+"rounding": "nearest",
+"error": "unsupported weight unit: mm"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": " mm ",
+"rounding": "nearest",
+"error": "unsupported weight unit:  mm "
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": " mm",
+"rounding": "nearest",
+"error": "unsupported weight unit:  mm"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": " mm",
+"rounding": "nearest",
+"error": "unsupported weight unit:  mm"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "\u001cmm",
+"rounding": "nearest",
+"error": "unsupported weight unit: \u001cmm"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "mm\n",
+"rounding": "nearest",
+"error": "unsupported weight unit: mm\n"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "MM",
+"rounding": "nearest",
+"error": "unsupported weight unit: MM"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": " Inches",
+"rounding": "nearest",
+"error": "unsupported weight unit:  Inches"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "İn",
+"rounding": "nearest",
+"error": "unsupported weight unit: İn"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "g",
+"rounding": "nearest",
+"ticks": 800000000
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": " kg ",
+"rounding": "nearest",
+"ticks": 800000000000
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": " kg",
+"rounding": "nearest",
+"error": "unsupported weight unit:  kg"
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "Kg",
+"rounding": "nearest",
+"ticks": 800000000000
+},
+{
+"kind": "weight",
+"op": "of",
+"value": "100",
+"unit": "lb",
+"rounding": "nearest",
+"ticks": 362873896000
 }
 ],
 "renders": [

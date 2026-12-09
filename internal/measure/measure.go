@@ -38,13 +38,11 @@ func quantity(value interface{}, kind string) (units.Quantity, error) {
 	return units.TextQuantity(jsonvalue.Text(value)), nil
 }
 
-// objectQuantity is the magnitude of the {value, unit} form, which the reference reads as the
-// text of the value, so a float there is its shortest spelling rather than a refusal.
-func objectQuantity(value interface{}, kind string) (units.Quantity, error) {
-	if typed, ok := value.(float64); ok {
-		return units.TextQuantity(jsonvalue.FloatRepr(typed)), nil
-	}
-	return quantity(value, kind)
+// objectQuantity is the magnitude of the {value, unit} form. The reference reads it as it
+// reads any measure's number: a whole float is the integer it equals and any other float is
+// refused, in the words its fraction reader uses.
+func objectQuantity(value interface{}) (units.Quantity, error) {
+	return quantity(value, "measure")
 }
 
 // Reader reads one kind of measure from the wire, in every spelling a request may use.
@@ -68,7 +66,7 @@ func (r Reader) Read(value interface{}, defaultUnit string) (*big.Int, error) {
 		if !present {
 			return nil, errors.New("'value'")
 		}
-		magnitude, err := objectQuantity(raw, r.kind)
+		magnitude, err := objectQuantity(raw)
 		if err != nil {
 			return nil, err
 		}

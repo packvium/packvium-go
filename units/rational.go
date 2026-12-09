@@ -70,7 +70,9 @@ func (q Quantity) Rational() (*big.Rat, error) {
 
 // parseRational reads the measure grammar in time linear in the length of the text.
 func parseRational(raw string) (*big.Rat, error) {
-	text := strings.ReplaceAll(stripReferenceSpace(raw), "\u00a0", " ")
+	// ASCII padding is trimmed first; a no-break space left inside is then read as a space,
+	// so it may separate a mixed fraction's parts but is never padding.
+	text := strings.ReplaceAll(stripASCIISpace(raw), "\u00a0", " ")
 	negative := strings.HasPrefix(text, "-")
 	if groups := mixedPattern.FindStringSubmatch(text); groups != nil {
 		whole, numerator, denominator := digits(groups[1]), digits(groups[2]), digits(groups[3])

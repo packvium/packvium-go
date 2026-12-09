@@ -101,9 +101,10 @@ func (p *Packer) packChecked(items []*domain.Item, containers []*domain.Containe
 	if scorer == nil {
 		scorer = algorithm.ResolveObjective(p.cfg.Objective(), p.cfg)
 	}
+	order := requestOrder(items)
 	ranked := make([]*result.PackingResult, 0, len(portfolio.Solutions))
 	for _, raw := range portfolio.Solutions {
-		one, err := p.rank(raw, request, portfolio.Starts, scorer, deadline, bound)
+		one, err := p.rank(raw, request, portfolio.Starts, scorer, deadline, bound, order)
 		if err != nil {
 			return nil, err
 		}
@@ -212,7 +213,8 @@ func (p *Packer) objectiveBound(request *domain.PackingRequest) []int64 {
 }
 
 func (p *Packer) rank(raw algorithm.RawSolution, request *domain.PackingRequest, records []result.StartRecord,
-	scorer algorithm.SolutionScorer, deadline *algorithm.Deadline, bound []int64) (*result.PackingResult, error) {
+	scorer algorithm.SolutionScorer, deadline *algorithm.Deadline, bound []int64,
+	order map[string]int) (*result.PackingResult, error) {
 	score := []int64(scorer.Score(raw))
 	status := statusOf(raw)
 	var warnings []string
@@ -241,8 +243,35 @@ func (p *Packer) rank(raw algorithm.RawSolution, request *domain.PackingRequest,
 		CandidatesEvaluated: raw.Stats.CandidatesEvaluated, PlacementsAttempted: raw.Stats.PlacementsAttempted,
 		Metrics: raw.Stats.Metrics(),
 	}
-	return statedOptimality(result.NewPackingResult(status, raw.Containers, raw.Unpacked, report, score, warnings,
-		termination, p.cfg.Objective()), bound), nil
+	return statedOptimality(result.NewPackingResult(status, raw.Containers, inRequestOrder(raw.Unpacked, order),
+		report, score, warnings, termination, p.cfg.Objective()), bound), nil
+}
+
+// requestOrder is each item id's position in the request. O(items).
+func requestOrder(items []*domain.Item) map[string]int {
+	order := make(map[string]int, len(items))
+	for index, item := range items {
+		order[item.ID()] = index
+	}
+	return order
+}
+
+// inRequestOrder is unpacked in the order the request listed the items, each item's
+// instances by number, so every engine reports one order whichever search left the items out
+// and in whichever order it gave up on them. Sorted once where the result is assembled, never
+// inside a solver: which instances a search leaves out is unchanged. O(u log u) for u
+// unpacked instances.
+func inRequestOrder(unpacked []domain.UnpackedItem, order map[string]int) []domain.UnpackedItem {
+	sorted := append([]domain.UnpackedItem(nil), unpacked...)
+	sort.SliceStable(sorted, func(left, right int) bool {
+		leftItem, rightItem := sorted[left].Instance, sorted[right].Instance
+		leftPosition, rightPosition := order[leftItem.Item().ID()], order[rightItem.Item().ID()]
+		if leftPosition != rightPosition {
+			return leftPosition < rightPosition
+		}
+		return leftItem.Sequence() < rightItem.Sequence()
+	})
+	return sorted
 }
 
 // statedOptimality is ranked with the optimality its score states against the request's

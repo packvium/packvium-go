@@ -6,6 +6,7 @@ package admission
 import (
 	"math"
 	"math/big"
+	"sort"
 
 	"github.com/packvium/packvium-go/domain"
 	"github.com/packvium/packvium-go/internal/canonicaljson"
@@ -134,8 +135,20 @@ func RateTableCurrency(value interface{}, field string, currency *string) error 
 // passes the ceiling; the product with the surcharge is taken exactly, never in 64 bits. A
 // table with no prices is left to the other rules. O(prices).
 func TopBracketLanded(prices []int64, minimumCharge, surchargePermille int64, where string) error {
+	if TopBracketLandedMinor(prices, minimumCharge, surchargePermille).Cmp(MaxLengthTicks) > 0 {
+		return domain.NewInvalidRequestError("above_maximum", where, "must price its top bracket at most "+
+			MaxLengthTicks.String()+" minor units with the fuel surcharge")
+	}
+	return nil
+}
+
+// TopBracketLandedMinor is the most one container on a rate table can be billed: its dearest
+// bracket or its minimum charge, whichever is larger, plus the fuel surcharge rounded up,
+// exactly. A table with no prices bills nothing, 0. The surcharge is never negative here: the
+// rules refuse a negative one first. O(prices).
+func TopBracketLandedMinor(prices []int64, minimumCharge, surchargePermille int64) *big.Int {
 	if len(prices) == 0 {
-		return nil
+		return new(big.Int)
 	}
 	base := minimumCharge
 	for _, price := range prices {
@@ -146,10 +159,64 @@ func TopBracketLanded(prices []int64, minimumCharge, surchargePermille int64, wh
 	surcharge := new(big.Int).Mul(big.NewInt(base), big.NewInt(surchargePermille))
 	surcharge.Add(surcharge, big.NewInt(999))
 	surcharge.Quo(surcharge, big.NewInt(1000))
-	landed := surcharge.Add(surcharge, big.NewInt(base))
-	if landed.Cmp(MaxLengthTicks) > 0 {
-		return domain.NewInvalidRequestError("above_maximum", where, "must price its top bracket at most "+
-			MaxLengthTicks.String()+" minor units with the fuel surcharge")
+	return surcharge.Add(surcharge, big.NewInt(base))
+}
+
+// ContainerMoney is what one container type can add to a packing score's money: how many
+// may open (nil for no limit), the dearest box it can be, and the most its rate table can
+// bill one of it (0 for no table).
+type ContainerMoney struct {
+	Quantity    *int64
+	CostMinor   *big.Int
+	LandedMinor *big.Int
+}
+
+// moneyTerm is one of the two sums TotalMoney holds to the ceiling, with the words its
+// refusal uses.
+type moneyTerm struct {
+	of   func(ContainerMoney) *big.Int
+	verb string
+}
+
+var moneyTerms = []moneyTerm{
+	{func(container ContainerMoney) *big.Int { return container.CostMinor }, "must cost"},
+	{func(container ContainerMoney) *big.Int { return container.LandedMinor }, "must bill"},
+}
+
+// TotalMoney holds the most money the containers itemCount items can open could sum to in a
+// packing score to 2^53 - 1 minor units: container cost first, then the landed charge. An
+// opened container holds at least one item, so at most itemCount open; the dearest types fill
+// that count first, each up to its quantity. The bound reads only the request, so whether a
+// request is refused never depends on which packing an engine found. The sums are exact, so
+// no quantity overflows them. O(c log c) for c container types.
+func TotalMoney(itemCount *big.Int, containers []ContainerMoney) error {
+	for _, term := range moneyTerms {
+		if mostMoney(itemCount, containers, term.of).Cmp(MaxLengthTicks) > 0 {
+			return domain.NewInvalidRequestError("above_maximum", "/containers", term.verb+" at most "+
+				MaxLengthTicks.String()+" minor units in all across the containers the items can open")
+		}
 	}
 	return nil
+}
+
+// mostMoney opens the dearest container types first, each up to its quantity, until every
+// item has a container of its own, and sums what they cost by `money`. O(c log c).
+func mostMoney(itemCount *big.Int, containers []ContainerMoney, money func(ContainerMoney) *big.Int) *big.Int {
+	dearestFirst := append([]ContainerMoney(nil), containers...)
+	sort.SliceStable(dearestFirst, func(left, right int) bool {
+		return money(dearestFirst[left]).Cmp(money(dearestFirst[right])) > 0
+	})
+	remaining, total := new(big.Int).Set(itemCount), new(big.Int)
+	for _, container := range dearestFirst {
+		if remaining.Sign() <= 0 {
+			break
+		}
+		opened := new(big.Int).Set(remaining)
+		if container.Quantity != nil && big.NewInt(*container.Quantity).Cmp(remaining) < 0 {
+			opened.SetInt64(*container.Quantity)
+		}
+		total.Add(total, new(big.Int).Mul(opened, money(container)))
+		remaining.Sub(remaining, opened)
+	}
+	return total
 }

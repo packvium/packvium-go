@@ -34,9 +34,9 @@ group -- one member cannot be placed, so none of them is
   without the rule: 1 container(s), 2 placed, 1 refused
       kit-3#1: Proven: does not fit inside any offered container in any rotation
   with the rule   : 0 container(s), 0 placed, 3 refused
-      kit-3#1: Proven: does not fit inside any offered container in any rotation
-      kit-2#1: Inferred: belongs to a group that could not all be placed together
       kit-1#1: Inferred: belongs to a group that could not all be placed together
+      kit-2#1: Inferred: belongs to a group that could not all be placed together
+      kit-3#1: Proven: does not fit inside any offered container in any rotation
 
 pallet_overhang_limit
   no limit:        0 pallet(s), 1 refused

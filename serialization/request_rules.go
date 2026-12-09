@@ -19,7 +19,7 @@ import (
 // checkRequest walks the request schema's rules over the raw JSON before any model is built
 // and refuses the request with its first violation, in the order every engine follows:
 // units, output, configuration, each item, item ids, each container, container ids, the total
-// weight. O(size of the request).
+// weight, the total money. O(size of the request).
 func checkRequest(request map[string]interface{}) error {
 	unit, err := checkUnits(request["units"])
 	if err != nil {
@@ -62,7 +62,10 @@ func checkRequest(request map[string]interface{}) error {
 	if err := requireUniqueIDs(containers, "containers"); err != nil {
 		return err
 	}
-	return checkTotalWeight(items, containers)
+	if err := checkTotalWeight(items, containers); err != nil {
+		return err
+	}
+	return checkTotalMoney(items, containers, unit)
 }
 
 func refusal(reason, field, detail string) error {
@@ -943,14 +946,21 @@ func checkRateTable(raw interface{}, where string, currency *string) error {
 	}); err != nil {
 		return err
 	}
-	prices, _ := table["prices_minor"].([]interface{})
-	exact := make([]int64, len(prices))
-	for index, price := range prices {
-		exact[index], _ = canonicaljson.Integer(price)
+	prices, minimum, permille := rateTableTerms(table)
+	return admission.TopBracketLanded(prices, minimum, permille, where)
+}
+
+// rateTableTerms is a rate table that passed its rules as its top bracket reads it: its
+// prices, its minimum charge and its fuel surcharge, absent ones zero. O(prices).
+func rateTableTerms(table map[string]interface{}) (prices []int64, minimum, permille int64) {
+	listed, _ := table["prices_minor"].([]interface{})
+	prices = make([]int64, len(listed))
+	for index, price := range listed {
+		prices[index], _ = canonicaljson.Integer(price)
 	}
-	minimum, _ := canonicaljson.Integer(table["minimum_charge_minor"])
-	permille, _ := canonicaljson.Integer(table["fuel_surcharge_permille"])
-	return admission.TopBracketLanded(exact, minimum, permille, where)
+	minimum, _ = canonicaljson.Integer(table["minimum_charge_minor"])
+	permille, _ = canonicaljson.Integer(table["fuel_surcharge_permille"])
+	return prices, minimum, permille
 }
 
 // checkObstacles holds every obstacle, and each of its additional boxes, to the rules of a
@@ -1051,6 +1061,44 @@ func checkTotalWeight(items, containers []interface{}) error {
 		}
 	}
 	return admission.TotalWeight(total, heaviest)
+}
+
+// checkTotalMoney holds the most the containers the items can open could cost, then bill, to
+// the money ceiling (admission.TotalMoney). Every field has passed its own rule. O(items +
+// containers log containers + prices).
+func checkTotalMoney(items, containers []interface{}, unit string) error {
+	count := new(big.Int)
+	for _, raw := range items {
+		quantity, ok := canonicaljson.Integer(raw.(map[string]interface{})["quantity"])
+		if !ok {
+			quantity = 1
+		}
+		count.Add(count, big.NewInt(quantity))
+	}
+	money := make([]admission.ContainerMoney, len(containers))
+	for index, raw := range containers {
+		money[index] = containerMoney(raw.(map[string]interface{}), unit)
+	}
+	return admission.TotalMoney(count, money)
+}
+
+// containerMoney is a container that passed its rules as the money ceiling reads it: its
+// quantity, the price of its largest box (its fee alone without a machine) and the most its
+// rate table bills one of it. O(prices).
+func containerMoney(container map[string]interface{}, unit string) admission.ContainerMoney {
+	var money admission.ContainerMoney
+	if quantity, ok := canonicaljson.Integer(container["quantity"]); ok {
+		money.Quantity = &quantity
+	}
+	fee, _ := canonicaljson.Integer(container["cost_minor"])
+	money.CostMinor = big.NewInt(fee)
+	if machine, ok := container["made_to_measure"].(map[string]interface{}); ok {
+		price, _ := canonicaljson.Integer(machine["cost_per_square_metre_minor"])
+		money.CostMinor = domain.BoxCostMinorFor(price, fee, sideTicks(container["inner_dimensions"], unit))
+	}
+	table, _ := container["rate_table"].(map[string]interface{})
+	money.LandedMinor = admission.TopBracketLandedMinor(rateTableTerms(table))
+	return money
 }
 
 // weightOf is a weight field that passed its rule, in ticks; absent or null is zero.

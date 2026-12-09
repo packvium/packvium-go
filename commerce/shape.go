@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/packvium/packvium-go/internal/canonicaljson"
 )
 
 // The shape primitives the document loader and the request readers share. Each one
@@ -28,11 +30,16 @@ func sequence(value interface{}, path string) ([]interface{}, error) {
 	return list, nil
 }
 
+// maxExactInteger is 2^53 - 1: past it JavaScript has already rounded a JSON number, so
+// every implementation holds commerce integers to it.
+var maxExactInteger = big.NewInt(canonicaljson.MaxExactMagnitude)
+
 // integer refuses a boolean: true where an exact integer belongs is a caller mistake,
-// not a one. A float is refused too, even when its value is whole.
+// not a one. A float is refused too, even when its value is whole, and so is an integer
+// past +/-(2^53 - 1), before any quote arithmetic reads it.
 func integer(value interface{}, path string) (*big.Int, error) {
 	number, ok := value.(*big.Int)
-	if !ok {
+	if !ok || new(big.Int).Abs(number).Cmp(maxExactInteger) > 0 {
 		return nil, inputError(path, "expected an exact integer")
 	}
 	return number, nil

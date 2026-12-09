@@ -51,3 +51,47 @@ func TestABoxIsHeldSideBySideThenByWhatItEncloses(t *testing.T) {
 		t.Errorf("a side past 2^53 - 1: %+v", refusal)
 	}
 }
+
+func TestTheMoneySumOpensTheDearestContainersFirst(t *testing.T) {
+	ceiling := int64(1)<<53 - 1
+	quantity := func(value int64) *int64 { return &value }
+	money := func(count *int64, cost, landed int64) ContainerMoney {
+		return ContainerMoney{Quantity: count, CostMinor: big.NewInt(cost), LandedMinor: big.NewInt(landed)}
+	}
+	// Three items: one dear box, then the two cheaper ones a quantity of 2 allows.
+	atCeiling := []ContainerMoney{money(quantity(2), ceiling/4, 0), money(quantity(1), ceiling-2*(ceiling/4), 0)}
+	if err := TotalMoney(big.NewInt(3), atCeiling); err != nil {
+		t.Errorf("a sum of 2^53 - 1 refused: %v", err)
+	}
+	pastCeiling := []ContainerMoney{money(quantity(2), ceiling/4, 0), money(quantity(1), ceiling-2*(ceiling/4)+1, 0)}
+	if refusal := refusalOf(t, TotalMoney(big.NewInt(3), pastCeiling)); refusal.Field != "/containers" ||
+		refusal.Detail != "must cost at most 9007199254740991 minor units in all across the containers the items can open" {
+		t.Errorf("a sum of 2^53: %+v", refusal)
+	}
+	// Fewer items than containers: only as many open as there are items.
+	if err := TotalMoney(big.NewInt(1), []ContainerMoney{money(nil, ceiling, ceiling)}); err != nil {
+		t.Errorf("one item in an unlimited type priced at the ceiling refused: %v", err)
+	}
+	if refusal := refusalOf(t, TotalMoney(big.NewInt(2), []ContainerMoney{money(nil, 1, ceiling)})); refusal.Detail !=
+		"must bill at most 9007199254740991 minor units in all across the containers the items can open" {
+		t.Errorf("two landed charges at the ceiling: %+v", refusal)
+	}
+	// Cost is checked first, and a quantity of 2^53 - 1 times a price never wraps.
+	both := []ContainerMoney{money(quantity(ceiling), ceiling, ceiling)}
+	if refusal := refusalOf(t, TotalMoney(big.NewInt(ceiling), both)); refusal.Detail[:9] != "must cost" {
+		t.Errorf("cost and landed both past the ceiling: %+v", refusal)
+	}
+}
+
+func TestTheTopBracketIsTheDearestPriceOrMinimumWithTheSurchargeRoundedUp(t *testing.T) {
+	for _, c := range []struct {
+		prices            []int64
+		minimum, permille int64
+		want              int64
+	}{{nil, 500, 10, 0}, {[]int64{100, 300}, 0, 0, 300}, {[]int64{100}, 250, 0, 250}, {[]int64{1000}, 0, 1, 1001},
+		{[]int64{999}, 0, 1, 1000}, {[]int64{1001}, 0, 1, 1003}} {
+		if got := TopBracketLandedMinor(c.prices, c.minimum, c.permille); got.Cmp(big.NewInt(c.want)) != 0 {
+			t.Errorf("%v, minimum %d, %d permille: got %s, want %d", c.prices, c.minimum, c.permille, got, c.want)
+		}
+	}
+}

@@ -4,6 +4,56 @@ What changed in the Go module `github.com/packvium/packvium-go`, release by rele
 format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0]
+
+Answers every request the way Packvium 1.12.0 does in the other languages, checked byte for
+byte against the 1.12.0 conformance corpus: 489 packing requests, 20 refusal cases, 83
+commerce cases, the execution plan of every expected result, 514 operational-artifact cases,
+153 plan-revision cases, 420 malformed requests and 79 valid edge cases, the 3
+unsupported-placement and 13 unpacked-reason requests every engine must answer alike, the 8
+nested-beam cases and every case of the full result-validation suite. Every 1.11.0 expected
+result keeps its placements, score and bound; where items are left out, they are now listed in
+one order.
+
+Check these before upgrading:
+
+- **The money ceiling holds for sums.** After the total weight, a request is refused when the
+  containers its items could open would cost, or bill, more than 2^53 - 1 minor units in all:
+  at most as many open as there are items, the dearest types first, each up to its
+  `quantity`. Cost (`cost_minor`, or the price of a `made_to_measure` machine's largest box)
+  is checked first, then the landed charge (the top bracket or minimum charge plus the fuel
+  surcharge). The refusal is `above_maximum` at `/containers`, `must cost at most
+  9007199254740991 minor units in all across the containers the items can open` or `must bill
+  at most ...`, and `Packer.Pack` refuses objects the same way. A request whose container
+  types have no `quantity` and a large cost or rate table can now be refused where 1.11.0
+  packed it; giving the types a `quantity` keeps the sum to what they can open.
+- **Commerce integers are held to +/-(2^53 - 1).** An integer outside that range anywhere in a
+  commerce document or request is an input error, `expected an exact integer`, at its path,
+  before any quote arithmetic. A tariff's zone map checks every zone's type, in code-point
+  order of the zone, before any sign.
+- **Measures padded with anything but the six ASCII spaces are refused.** Only space, tab,
+  line feed, carriage return, form feed and vertical tab pad a value, the text before a unit
+  suffix or a unit code (`units.length`, a measure object's `unit`). A no-break space (U+00A0)
+  may separate a mixed number's parts (`"12\u00a01/2"`) but pads nothing, so `"\u00a0100"`
+  and `"100\u00a0mm"` are `wrong_type`; U+2003, U+0085 and U+001C to U+001F are not
+  padding either. `units.ParseLength`, `units.ParseWeight` and the unit tables read the same way.
+- **A unit suffix belongs to its kind, in ASCII case only.** A length takes `mm`, `cm`, `m`,
+  `in`, `inch`, `inches`, `ft` and `tick(s)`; a weight `mg`, `g`, `kg`, `oz`, `lb(s)` and
+  `tick(s)`. `"100 kg"` is no length and `"100 mm"` no weight, and a suffix spelt with the
+  Kelvin sign or the long s is not a unit.
+- **`{"value": 1.5}` is refused as a bare `1.5` is.** A measure object's value may be a whole
+  number written as a float, but not a fraction in binary floating point; 1.11.0 read it as
+  its decimal spelling.
+- **`unpacked_items` is listed in request order**, each item's instances by number
+  (`crate#2` before `crate#10`), in the answer and in every alternative. Which instances are
+  left out is unchanged; only the order they are listed in is new.
+
+### Changed
+
+- **The safe removal and route removal orders** (`sequence.SafeRemovalOrder`,
+  `SafeRouteRemovalOrder`, `SafeLoadingOrder`) and the validator's unloading check find the same
+  orders and verdicts in O(n^2 * d) instead of O(n^3 * d) for n placements and d directions.
+
 ## [1.11.0]
 
 Answers every request the way Packvium 1.11.0 does in the other languages, checked byte for

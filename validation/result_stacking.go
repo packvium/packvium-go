@@ -386,7 +386,9 @@ func checkStackDensity(label *packedLabel, entries []*placementEntry, loads []*b
 
 // checkRouteRemovalOrder: items due at an earlier stop must all be removable, unblocked from
 // above and slidable out a door (all six walls when the container names none), before the
-// route moves on.
+// route moves on. Each step takes the removable due item with the least id; exitBlockers
+// keeps every due item's exits counted, so the route costs O(n^2 * d) for n placements and d
+// directions rather than a fresh sweep of every present item at every step.
 func checkRouteRemovalOrder(label *packedLabel, entries []*placementEntry, directAbove []map[int]bool,
 	container [3]*big.Int, doors []string, issues *[]ResultIssue) {
 	stops := map[int]*big.Int{}
@@ -417,20 +419,22 @@ func checkRouteRemovalOrder(label *packedLabel, entries []*placementEntry, direc
 		present[index] = true
 	}
 	for _, stop := range distinct {
-		due := map[int]bool{}
-		for index, value := range stops {
-			if value.Cmp(stop) == 0 && present[index] {
-				due[index] = true
+		// Ascending, so the walk below meets equal ids in a fixed order.
+		var due []int
+		for index := range entries {
+			if value, routed := stops[index]; routed && value.Cmp(stop) == 0 && present[index] {
+				due = append(due, index)
 			}
 		}
+		exits := newExitBlockers(due, entries, present, container, directions)
 		for len(due) > 0 {
 			chosen := -1
-			for _, item := range sortedIndices(due) {
+			for _, item := range due {
 				blocked := false
 				for above := range directAbove[item] {
 					blocked = blocked || present[above]
 				}
-				if blocked || !hasClearExit(item, entries, present, container, directions) {
+				if blocked || !exits.hasClearExit(item) {
 					continue
 				}
 				if chosen < 0 || compare(entries[item].id, entries[chosen].id) < 0 {
@@ -439,7 +443,7 @@ func checkRouteRemovalOrder(label *packedLabel, entries []*placementEntry, direc
 			}
 			if chosen < 0 {
 				var names []interface{}
-				for _, index := range sortedIndices(due) {
+				for _, index := range due {
 					names = append(names, entries[index].id)
 				}
 				sortValues(names)
@@ -448,27 +452,78 @@ func checkRouteRemovalOrder(label *packedLabel, entries []*placementEntry, direc
 				return
 			}
 			delete(present, chosen)
-			delete(due, chosen)
+			due = withoutIndex(due, chosen)
+			exits.remove(chosen, due, entries)
 		}
 	}
 }
 
-func hasClearExit(item int, entries []*placementEntry, present map[int]bool, container [3]*big.Int,
-	directions []string) bool {
-	for _, direction := range directions {
-		region := sweptRegion(entries[item].envelope, container, direction)
-		blocked := false
-		for _, other := range sortedIndices(present) {
-			if other != item && region.intersects(entries[other].envelope) {
-				blocked = true
-				break
-			}
+func withoutIndex(indexes []int, removed int) []int {
+	kept := indexes[:0]
+	for _, index := range indexes {
+		if index != removed {
+			kept = append(kept, index)
 		}
-		if !blocked {
+	}
+	return kept
+}
+
+// exitBlockers is how many present items stand in each exit of every item due at the current
+// stop. Taking an item out lowers the counts it was part of instead of re-testing every due
+// item against every present one; an exit that is clear stays clear, so each verdict is the
+// one a fresh sweep of every present item would give. O(|due| * n * d) once per stop, then
+// O(|due| * d) per removal.
+type exitBlockers struct {
+	exits map[int][]blockedExit
+}
+
+// blockedExit is one exit's swept region and the present items standing in it.
+type blockedExit struct {
+	region   cuboid
+	blockers int
+}
+
+func newExitBlockers(due []int, entries []*placementEntry, present map[int]bool, container [3]*big.Int,
+	directions []string) *exitBlockers {
+	exits := &exitBlockers{exits: make(map[int][]blockedExit, len(due))}
+	for _, item := range due {
+		itemExits := make([]blockedExit, len(directions))
+		for position, direction := range directions {
+			region := sweptRegion(entries[item].envelope, container, direction)
+			blockers := 0
+			for other := range present {
+				if other != item && region.intersects(entries[other].envelope) {
+					blockers++
+				}
+			}
+			itemExits[position] = blockedExit{region, blockers}
+		}
+		exits.exits[item] = itemExits
+	}
+	return exits
+}
+
+func (e *exitBlockers) hasClearExit(item int) bool {
+	for _, exit := range e.exits[item] {
+		if exit.blockers == 0 {
 			return true
 		}
 	}
 	return false
+}
+
+// remove: removed leaves the container, so every exit of the items still due that it stood
+// in is one blocker lighter.
+func (e *exitBlockers) remove(removed int, due []int, entries []*placementEntry) {
+	envelope := entries[removed].envelope
+	for _, item := range due {
+		exits := e.exits[item]
+		for position := range exits {
+			if exits[position].region.intersects(envelope) {
+				exits[position].blockers--
+			}
+		}
+	}
 }
 
 func sweptRegion(envelope cuboid, container [3]*big.Int, direction string) cuboid {

@@ -14,7 +14,8 @@ import (
 
 // checkObjects applies the request schema's rules to a request built from objects, in the
 // JSON rules' order: currency, configuration, each item, item ids, each container, container
-// ids, routed items beside a pallet with an overhang limit, the total weight, fixed placements. The constructors already refuse most of the same values but cannot know where
+// ids, routed items beside a pallet with an overhang limit, the total weight, the total money,
+// fixed placements. The constructors already refuse most of the same values but cannot know where
 // in a request they will sit; this names the reason and the RFC 6901 field the JSON path
 // would. Only rules the JSON path also applies are checked, so a decoded request, which passed
 // them already, is never refused here. Unordered sets (accepted stacking groups, tag limits)
@@ -49,6 +50,9 @@ func checkObjects(cfg *config.PackingConfig, items []*domain.Item, containers []
 		return err
 	}
 	if err := checkTotalWeight(items, containers); err != nil {
+		return err
+	}
+	if err := checkTotalMoney(items, containers); err != nil {
 		return err
 	}
 	hulls := map[string]bool{}
@@ -389,6 +393,36 @@ func checkTotalWeight(items []*domain.Item, containers []*domain.Container) erro
 		}
 	}
 	return admission.TotalWeight(total, big.NewInt(heaviest))
+}
+
+// checkTotalMoney holds the most the containers the items can open could cost, then bill, to
+// the money ceiling, as the JSON rules do. O(items + containers log containers + prices).
+func checkTotalMoney(items []*domain.Item, containers []*domain.Container) error {
+	count := new(big.Int)
+	for _, item := range items {
+		count.Add(count, big.NewInt(item.Quantity()))
+	}
+	money := make([]admission.ContainerMoney, len(containers))
+	for index, container := range containers {
+		money[index] = containerMoney(container)
+	}
+	return admission.TotalMoney(count, money)
+}
+
+// containerMoney is a container as the money ceiling reads it: its quantity, the price of its
+// largest box (its fee alone without a machine) and the most its rate table bills one of it.
+func containerMoney(container *domain.Container) admission.ContainerMoney {
+	money := admission.ContainerMoney{Quantity: container.Quantity(), CostMinor: big.NewInt(container.CostMinor()),
+		LandedMinor: new(big.Int)}
+	if machine := container.MadeToMeasure(); machine != nil {
+		money.CostMinor = domain.BoxCostMinorFor(machine.CostPerSquareMetreMinor(), container.CostMinor(),
+			domain.Triple(container.InnerDimensions()))
+	}
+	if table := container.RateTable(); table != nil {
+		money.LandedMinor = admission.TopBracketLandedMinor(table.PricesMinor(), table.MinimumChargeMinor(),
+			table.FuelSurchargePermille())
+	}
+	return money
 }
 
 // integer is the JSON rules' integer floor over a typed value: a whole number past

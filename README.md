@@ -8,8 +8,8 @@ It accepts the same requests as every Packvium engine. Python, PHP, Java, .NET a
 The reference engine is the Python package, `packvium`; every release of this module is
 checked against its results byte for byte.
 
-> **Version 1.11.0.** This release corresponds to Packvium 1.11.0 in the other languages, and
-> it was checked against the 1.11.0 conformance corpus: every packing request, every commerce case, the
+> **Version 1.12.0.** This release corresponds to Packvium 1.12.0 in the other languages, and
+> it was checked against the 1.12.0 conformance corpus: every packing request, every commerce case, the
 > execution plan and operational artifact of every expected result, every structured request
 > error, every plan-revision case and every result-validation case. Field names, status codes and the objective vector stay
 > the same for all of 1.x.
@@ -45,7 +45,7 @@ checked against its results byte for byte.
 ## Install
 
 ```bash
-go get github.com/packvium/packvium-go@v1.11.0
+go get github.com/packvium/packvium-go@v1.12.0
 ```
 
 Go 1.13 or newer. The module is checked on a real Go 1.13 toolchain, so projects that
@@ -545,11 +545,32 @@ Every Packvium engine reads the same numbers the same way.
   refuses the first amount above it, in the order the quote reports them, with
   `quote amount <n> is above 9007199254740991 and cannot be represented exactly`. A plan
   revision refuses a made-to-measure stock box whose price would pass it.
+- **The ceiling holds for sums too.** A packing score adds up the containers it opens, so the
+  most the items could open is held to the ceiling before any packing starts: an opened
+  container holds at least one item, so at most as many open as there are items, the dearest
+  types first, each up to its `quantity` (all of them when it has none). Their cost
+  (`cost_minor`, or the price of the largest box a `made_to_measure` machine cuts) is summed
+  first, then their landed charge (the top bracket or the minimum charge, plus the fuel
+  surcharge). Past the ceiling the request is `above_maximum` at `/containers`, `must cost at
+  most 9007199254740991 minor units in all across the containers the items can open` or `must
+  bill at most ...`, on the JSON path and on the object path alike. A container type with a
+  `quantity` keeps the sum to what it can open.
+- **Commerce integers are exact.** Every integer in a commerce document or request lies within
+  +/-(2^53 - 1); anything outside is refused at its path with `expected an exact integer`
+  before any quote arithmetic, and a tariff's zone map checks every zone's type, in code-point
+  order of the zone, before any sign.
 - **One measure grammar.** A measure is an integer, a decimal (`12.5`), a fraction (`3/4`) or a
   mixed number (`1 1/2`) in ASCII digits, optionally followed by a unit, or the
   `{"value": ..., "unit": ...}` object. Exponents (`1e2`), digit separators (`1_00`),
   non-ASCII digits, a bare leading or trailing point (`.5`, `5.`), hexadecimal and spelt-out
   units (`100 millimeters`) are refused. A decimal may carry at most 18 fractional digits.
+  Only the six ASCII spaces (space, tab, line feed, carriage return, form feed, vertical tab)
+  pad a value, the text before a unit suffix or a unit code; a no-break space (U+00A0) may
+  only separate a mixed number's parts (`"12\u00a01/2"`), and other Unicode spaces are no
+  padding at all. A length takes the suffixes `mm`, `cm`, `m`, `in`, `inch`, `inches`, `ft`
+  and `tick(s)`, a weight `mg`, `g`, `kg`, `oz`, `lb(s)` and `tick(s)`, in either ASCII case:
+  `"100 kg"` is no length. A fraction is read exactly however long its numerator and
+  denominator, and `{"value": 1.5}` is refused as a bare `1.5` is.
 - **At most 32 hull vertices.** A longer `hull_vertices` list is `above_maximum`.
 - **Integral floats are integers.** `effort_budget` limits and `tag_limits` written as `1000.0`
   are read as the integer they equal.
@@ -562,6 +583,53 @@ _, err = serialization.Pack(map[string]interface{}{
 		"inner_dimensions": map[string]interface{}{"length": "400", "width": "300", "height": "250"}}},
 })
 fmt.Println(err) // invalid_request: /items/0/dimensions/length: must be a measure
+```
+
+Two of the same boxes for two items, each priced at 2^52 minor units, would sum past the
+ceiling; a no-break space pads nothing:
+
+```go
+_, err = serialization.Pack(map[string]interface{}{
+	"items": []interface{}{map[string]interface{}{"id": "a", "quantity": int64(2),
+		"dimensions": map[string]interface{}{"length": "100", "width": "100", "height": "100"}}},
+	"containers": []interface{}{map[string]interface{}{"id": "box", "cost_minor": int64(1) << 52,
+		"inner_dimensions": map[string]interface{}{"length": "100", "width": "100", "height": "100"}}},
+})
+fmt.Println(err) // invalid_request: /containers: must cost at most 9007199254740991 minor units in all across the containers the items can open
+
+_, err = serialization.Pack(map[string]interface{}{
+	"items": []interface{}{map[string]interface{}{"id": "a", "quantity": int64(1),
+		"dimensions": map[string]interface{}{"length": "\u00a0100", "width": "12\u00a01/2", "height": "10"}}},
+	"containers": []interface{}{map[string]interface{}{"id": "box",
+		"inner_dimensions": map[string]interface{}{"length": "400", "width": "300", "height": "250"}}},
+})
+fmt.Println(err) // invalid_request: /items/0/dimensions/length: must be a measure
+```
+
+Every engine also lists `unpacked_items` in one order, in the answer and in every alternative:
+the items in the order the request lists them, each item's instances by number (`crate#2`
+before `crate#10`). Which instances a search leaves out is its own; the order it reports them
+in is not.
+
+```go
+err = json.Unmarshal([]byte(`{
+  "configuration": {"solver_profile": "fast"},
+  "items": [{"id": "drum", "dimensions": {"length": "500", "width": "500", "height": "500"}},
+            {"id": "crate", "quantity": 11, "dimensions": {"length": "100", "width": "100", "height": "100"}}],
+  "containers": [{"id": "box", "quantity": 1,
+                  "inner_dimensions": {"length": "100", "width": "100", "height": "100"}}]
+}`), &request)
+if err != nil {
+	log.Fatal(err)
+}
+result, err = serialization.Pack(request)
+if err != nil {
+	log.Fatal(err)
+}
+for _, entry := range result["unpacked_items"].([]interface{}) {
+	fmt.Print(entry.(map[string]interface{})["item_id"], " ")
+}
+fmt.Println() // drum#1 crate#2 crate#3 crate#4 crate#5 crate#6 crate#7 crate#8 crate#9 crate#10 crate#11
 ```
 
 ## Placement ids and rotations
@@ -970,8 +1038,8 @@ places, none of which shows up in the conformance corpus:
 
 ## Versions and milestones
 
-The module's versions follow the Packvium releases: 1.11.0 here answers every request the way
-Packvium 1.11.0 does in the other languages. Within 1.x, field names, status codes and the
+The module's versions follow the Packvium releases: 1.12.0 here answers every request the way
+Packvium 1.12.0 does in the other languages. Within 1.x, field names, status codes and the
 objective vector do not change. What each release added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Testing

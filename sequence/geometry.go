@@ -50,8 +50,8 @@ func blockingIndices(index int, boxes []domain.Box, present presentSet, containe
 	return blocking
 }
 
-// blocked is the predicate of blockingIndices, stopping at the first blocker: the safe-order
-// search asks it O(n * d) times per step and never reads the set. O(n).
+// blocked is the predicate of blockingIndices, stopping at the first blocker: the removal
+// search's first scan of a box asks it once per direction and never reads the set. O(n).
 func blocked(index int, boxes []domain.Box, present presentSet, container domain.Dimensions, direction string) bool {
 	region := sweep(boxes[index], container, direction)
 	for other, here := range present {
