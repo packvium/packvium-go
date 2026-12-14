@@ -4,6 +4,40 @@ What changed in the Go module `github.com/packvium/packvium-go`, release by rele
 format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0]
+
+Answers every request the way Packvium 1.13.0 does in the other languages, and from this
+release on ships with them at the same version. Checked byte for byte against the 1.13.0
+conformance corpus: 493 packing requests, 20 refusal cases, 88 commerce cases, the execution
+plan of every expected result, 518 operational-artifact cases, 153 plan-revision cases, 420
+malformed requests and 79 valid edge cases. Every 1.12.0 expected result keeps its placements,
+score and bound.
+
+Check these before upgrading:
+
+- **Commerce refuses fractional numbers.** A number with a fractional part in a policy
+  predicate `value` or anywhere in `request.context`, lists and nested objects included, is
+  refused with `expected an exact integer` at its path, such as `request.context['max_c']`. The
+  keys of an object are checked in code-point order, so the first refusal is the same in every
+  engine. A whole number written as a float reads as that integer everywhere in a commerce
+  document or request: `2.0` in a predicate now equals `2` in the context, where 1.12.0 never
+  matched them.
+- **An execution plan refuses a value that is not an exact integer.** A coordinate in ticks or
+  a score entry (the winner's or an alternative's) that is a fraction, a string, a boolean or
+  null is an error, `<what> must be an exact integer, got '<value>'`. 1.12.0 truncated `12.7`
+  to 12, parsed `"12.5"` and read `true` as 1. Only a malformed result reaches this path.
+- **Building an execution plan from a malformed result names what is wrong:** a missing `position`, axis, `ticks`, `item_type` or `orientation` by its path (such
+  as `'position.y'`), and a `score` that is not a list as `score must be a list of exact
+  integers`. The port used to read `0`, `""`, `false` and `{}` as an
+  empty score.
+- **`recommendations.Approve`, `ApproveCatalog` and `ApprovePolicy` refuse a negative time
+  before they publish.** They used to append to the registry, or call the publisher, and then
+  return `approved_at cannot be negative`.
+
+Also new: the `policy` and `stacking_groups` examples, and new sections in `constraints`
+(`ground_contact_rule`, `max_stack_density`), `objectives` (`maximum_volume`) and `shapes` (a
+pouch standing on its bottom gusset).
+
 ## [1.12.0]
 
 Answers every request the way Packvium 1.12.0 does in the other languages, checked byte for

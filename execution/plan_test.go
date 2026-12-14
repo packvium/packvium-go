@@ -4,6 +4,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/ioutil"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,7 +20,11 @@ import (
 // "canonical_error" the code canonical_plan_json refused the plan with. The cases cover what
 // the golden corpus cannot: alternatives, floats, unplaced items, injected orders, integers
 // past int64 and 2^53, keys outside the Basic Multilingual Plane and the characters a JSON
-// writer may treat specially.
+// writer may treat specially. Since 1.13 a tick or a score entry must be an exact integer:
+// the two cases that fed int() a string, a float and a boolean tick now carry the integers
+// int() made of them, so their plans stand, and every case from error_float_ticks on was
+// produced by the 1.13.0 working tree. Since 1.13 a missing field is named by its path
+// inside the placement, so error_missing_ticks carries the working tree's message.
 func TestReferenceCases(t *testing.T) {
 	data, err := ioutil.ReadFile("testdata/reference-cases.json")
 	if err != nil {
@@ -78,6 +83,92 @@ func loadingOrders(testCase map[string]interface{}) map[int][]int {
 		orders[int(entry[0].(int64))] = order
 	}
 	return orders
+}
+
+func TestACoordinateThatIsNotAnExactIntegerIsRefused(t *testing.T) {
+	for _, testCase := range []struct {
+		ticks   interface{}
+		message string
+	}{
+		{12.7, "position.x.ticks must be an exact integer, got '12.7'"},
+		{"12.5", "position.x.ticks must be an exact integer, got '12.5'"},
+		{true, "position.x.ticks must be an exact integer, got 'True'"},
+		{nil, "position.x.ticks must be an exact integer, got 'None'"},
+		{math.Inf(1), "position.x.ticks must be an exact integer, got 'inf'"},
+		{math.NaN(), "position.x.ticks must be an exact integer, got 'nan'"},
+	} {
+		axis := func(ticks interface{}) map[string]interface{} { return map[string]interface{}{"ticks": ticks} }
+		placement := map[string]interface{}{"item_type": "cube", "orientation": "LWH", "position": map[string]interface{}{
+			"x": axis(testCase.ticks), "y": axis(int64(0)), "z": axis(int64(0))}}
+		_, err := PlacementReference(0, placement)
+		if _, typed := err.(*PlanError); !typed || err.Error() != testCase.message {
+			t.Errorf("ticks %#v: got %v (%T), want PlanError %q", testCase.ticks, err, err, testCase.message)
+		}
+	}
+}
+
+// A missing or non-object field is named by its path inside the placement, in the
+// reference's order of checks; a present null item_type is carried, as it is there.
+func TestAMissingOrNonObjectFieldIsNamedByItsPath(t *testing.T) {
+	axis := map[string]interface{}{"ticks": int64(0)}
+	axes := func(x, y, z interface{}) map[string]interface{} {
+		return map[string]interface{}{"x": x, "y": y, "z": z}
+	}
+	cube := func(position interface{}) map[string]interface{} {
+		return map[string]interface{}{"item_type": "cube", "orientation": "LWH", "position": position}
+	}
+	noZ := axes(axis, axis, nil)
+	delete(noZ, "z")
+	for _, testCase := range []struct {
+		placement interface{}
+		path      string
+	}{
+		{int64(5), "'placement'"},
+		{cube(nil), "'position'"},
+		{map[string]interface{}{"orientation": "LWH"}, "'position'"},
+		{cube(axes(nil, axis, axis)), "'position.x'"},
+		{cube(axes(axis, "y", axis)), "'position.y'"},
+		{cube(noZ), "'position.z'"},
+		{cube(axes(map[string]interface{}{"value": "0"}, axis, axis)), "'position.x.ticks'"},
+		{map[string]interface{}{"orientation": "LWH", "position": axes(axis, axis, axis)}, "'item_type'"},
+	} {
+		_, err := PlacementReference(0, testCase.placement)
+		message := "placement is missing a field the reference is built from: " + testCase.path
+		if _, typed := err.(*PlanError); !typed || err.Error() != message {
+			t.Errorf("%#v: got %v (%T), want PlanError %q", testCase.placement, err, err, message)
+		}
+	}
+	nullType := cube(axes(axis, axis, axis))
+	nullType["item_type"] = nil
+	reference, err := PlacementReference(0, nullType)
+	if err != nil || reference["item_type"] != nil {
+		t.Fatalf("a null item_type: got %v, %v; want it carried", reference, err)
+	}
+}
+
+// A score that is not a list is refused, the winner's and each alternative's, and an empty
+// value too, where the other lists read it as empty; an absent or null one is empty.
+func TestAScoreThatIsNotAListIsRefused(t *testing.T) {
+	const message = "score must be a list of exact integers"
+	for _, score := range []interface{}{"12", int64(5), map[string]interface{}{"a": int64(1)}, int64(0), "", false,
+		map[string]interface{}{}} {
+		winner := map[string]interface{}{"status": "feasible", "score": score, "containers": []interface{}{}}
+		if _, err := BuildPlan(nil, winner, nil); err == nil || err.Error() != message {
+			t.Errorf("winner score %#v: got %v, want %q", score, err, message)
+		}
+		alternative := map[string]interface{}{"status": "feasible", "score": []interface{}{},
+			"alternatives": []interface{}{map[string]interface{}{"score": score}}}
+		if _, err := BuildPlan(nil, alternative, nil); err == nil || err.Error() != message {
+			t.Errorf("alternative score %#v: got %v, want %q", score, err, message)
+		}
+	}
+	plan, err := BuildPlan(nil, map[string]interface{}{"status": "feasible", "score": nil}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if score := plan["facts"].(map[string]interface{})["score"].([]interface{}); len(score) != 0 {
+		t.Fatalf("a null score: got %v, want an empty list", score)
+	}
 }
 
 func TestThePlanDoesNotAliasTheResultsLists(t *testing.T) {

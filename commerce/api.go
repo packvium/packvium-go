@@ -262,11 +262,14 @@ func EvaluatePolicy(document, request interface{}) (Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	context, isObject := fields.lookup("context").(*Object)
-	if !isObject {
+	if _, isObject := fields.lookup("context").(*Object); !isObject {
 		return nil, inputError("request.context", "expected an object")
 	}
-	decision, err := decideRequest(loaded.Policies, scope, context, fields, pin)
+	checked, err := exactValue(fields.lookup("context"), "request.context")
+	if err != nil {
+		return nil, err
+	}
+	decision, err := decideRequest(loaded.Policies, scope, checked.(*Object), fields, pin)
 	if err != nil {
 		return answer("decision", nil, err)
 	}

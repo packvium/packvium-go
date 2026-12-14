@@ -380,7 +380,13 @@ func loadPredicate(entry interface{}, path string) (PolicyPredicate, error) {
 	if err != nil {
 		return PolicyPredicate{}, err
 	}
-	predicate, err := newPolicyPredicate(PolicyScope(scope), field, PolicyOperator(operator), fields.lookup("value"))
+	// Checked before the model, and reported at its own path rather than relabelled as a
+	// model error, as the reference reads it.
+	value, err := exactValue(fields.lookup("value"), path+".value")
+	if err != nil {
+		return PolicyPredicate{}, err
+	}
+	predicate, err := newPolicyPredicate(PolicyScope(scope), field, PolicyOperator(operator), value)
 	return predicate, modelError(path, err)
 }
 

@@ -42,3 +42,11 @@ pallet_overhang_limit
   no limit:        0 pallet(s), 1 refused
   50 mm each way:  1 pallet(s), 0 refused
       achieved 1250 x 850 mm, crate at (25, 25), support_ratio 0.903529
+
+ground_contact_rule: a plank across two blocks, then allowed one supporter
+  without the rule: 1 container(s), 3 placed, 0 refused
+  with the rule   : 2 container(s), 3 placed, 0 refused
+
+max_stack_density
+  no limit:        1 column(s), tins per column [5]
+  120 kg per m2:   2 column(s), tins per column [3, 2]

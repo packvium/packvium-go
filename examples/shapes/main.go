@@ -6,8 +6,9 @@
 //
 // By default an item is its box. Two opt-in shapes narrow that: a convex_hull item occupies
 // only the solid its vertices span, and a compressible item gives up part of its height
-// under the load resting on it. The last section is a container rather than an item: a bag
-// whose sides fold out (gusseted_bag) holds a thicker load than a flat one of the same width.
+// under the load resting on it. The last two sections are containers rather than items: a
+// bag whose sides fold out (gusseted_bag) holds a thicker load than a flat one of the same
+// width, and a pouch with a bottom gusset can stand up on it.
 // All of it goes through serialization.Pack, which answers in the
 // same JSON shape every engine returns, so everything read here is the cross-language
 // contract rather than a Go type.
@@ -16,7 +17,7 @@ package main
 import (
 	"fmt"
 	"log"
-
+	"sort"
 	"strings"
 
 	"github.com/packvium/packvium-go/domain"
@@ -159,7 +160,72 @@ func main() {
 	fmt.Println("\ndeformable_boundary -- one pouch, flat and gusseted")
 	summarise("flat_bag", pouch(object{"kind": "flat_bag"}))
 	summarise("gusseted_bag, 25 mm", pouch(object{"kind": "gusseted_bag", "side_gusset_depth": "25"}))
+
+	standingPouch()
 }
+
+// standingPouch shows a bottom gusset: one panel of depth K folded into the closed end of the
+// bag. Opened, it lets the pouch stand on it: "orientation": "standing" inside
+// deformable_boundary. On the Go ContainerSpec the same two facts are the fields
+// BottomGussetDepth and BagOrientation. Standing needs a bottom gusset, so one without it is
+// refused.
+//
+// Standing turns the frame. The bag's length becomes the vertical axis, so the solving frame
+// is W x H x L: x across the bag's width, y through its depth, z up the bag. Two loops of film
+// bound the load: a + b <= W + G round the section, and 2(b + c) <= 2L + K down the front,
+// across the bottom and up the back.
+//
+// The bottles are 150 mm tall and may only stand upright (LWH). Lying flat, the pouch is
+// 100 mm thick, so no rotation they allow fits, and each is refused as rotation_restricted.
+// Standing, the pouch is 300 mm tall. Two bottles fill its 150 mm section (50 + 100); a third
+// would need 200.
+func standingPouch() {
+	fmt.Println("\nbottom_gusset_depth: one pouch, lying flat and standing")
+	for _, choice := range []struct {
+		label    string
+		boundary object
+	}{
+		{"flat, 60 mm gusset", object{"kind": "gusseted_bag", "bottom_gusset_depth": "60"}},
+		{"standing, 60 mm gusset", object{"kind": "gusseted_bag", "bottom_gusset_depth": "60", "orientation": "standing"}},
+	} {
+		result := pack(bottles(choice.boundary))
+		unpacked := result["unpacked_items"].([]interface{})
+		fmt.Printf("  %-22s %d pouch(es), %d refused %s\n", choice.label, len(result["containers"].([]interface{})),
+			len(unpacked), reasons(unpacked))
+		// achieved_dimensions is the parcel as it stands, in the standing frame: what a
+		// carrier measures, and what dimensional weight is billed on.
+		for _, container := range result["containers"].([]interface{}) {
+			achieved := container.(object)["achieved_dimensions"].(object)
+			fmt.Printf("  %-22s achieved %s x %s x %s mm (across, deep, tall)\n", "", measure(achieved["length"]),
+				measure(achieved["width"]), measure(achieved["height"]))
+		}
+	}
+}
+
+func bottles(boundary object) object {
+	bottle := object{"id": "bottle", "quantity": int64(3), "weight": "300 g", "allowed_rotations": []interface{}{"LWH"},
+		"dimensions": object{"length": "50", "width": "50", "height": "150"}}
+	return object{"items": []interface{}{bottle}, "containers": []interface{}{object{"id": "pouch", "quantity": int64(1),
+		"deformable_boundary": boundary, "inner_dimensions": object{"length": "300", "width": "150", "height": "100"}}}}
+}
+
+// reasons is the distinct refusal reasons, sorted, in the bracketed list notation every
+// Packvium language's output shares.
+func reasons(unpacked []interface{}) string {
+	seen := map[string]bool{}
+	var distinct []string
+	for _, entry := range unpacked {
+		reason := entry.(object)["reason"].(string)
+		if !seen[reason] {
+			seen[reason] = true
+			distinct = append(distinct, "'"+reason+"'")
+		}
+	}
+	sort.Strings(distinct)
+	return "[" + strings.Join(distinct, ", ") + "]"
+}
+
+func measure(value interface{}) string { return value.(object)["value"].(string) }
 
 // twoCopies is two copies of the lower wedge in one crate, with rotations listed when given.
 func twoCopies(rotations []interface{}) object {

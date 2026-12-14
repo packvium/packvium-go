@@ -8,3 +8,5 @@ landed_cost USD   refused: not_allowed /containers/0/rate_table/currency
 open_dimension    ('roomy', (0, 1600000, 1, 150, 875000))
 maximum_value     packed: ['gold', 'gold'] left behind: ['gravel', 'gravel']
 maximum_value     best_found bound: [2, 20, 1, 0, 0] score: [2, 20, 1, 0, 0]
+default           left behind: ['long'] score: [1, 1, 0, 250000, 1000000]
+maximum_volume    left behind: ['short', 'short', 'short'] score: [428572, 3, 1, 0, 0]
