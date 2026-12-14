@@ -33,11 +33,10 @@ import (
 	"math"
 	"math/big"
 	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/jsonvalue"
+	"github.com/packvium/packvium-go/internal/pyrepr"
 )
 
 // Format is the plan's own format tag. It is not the packing schema's version and does not
@@ -67,24 +66,29 @@ func planError(format string, arguments ...interface{}) error {
 // container. containerIndex is the container's position in the result, not its id, and the
 // position is read from "ticks", never from "value".
 func PlacementReference(containerIndex int, placement interface{}) (map[string]interface{}, error) {
-	fields, ok := placement.(map[string]interface{})
-	if !ok {
-		return nil, missingField(fmt.Sprintf("%T is not an object", placement))
+	// Checked in the reference's order, so the same malformed placement names the same field:
+	// the placement, position, item_type, orientation, then each axis and its ticks.
+	fields, err := referenceObject(placement, "placement")
+	if err != nil {
+		return nil, err
 	}
-	// Checked in the reference's order, so the same malformed placement names the same field.
-	position, present := fields["position"]
-	if !present {
-		return nil, missingField("'position'")
+	position, err := referenceField(fields, "position", "position")
+	if err != nil {
+		return nil, err
+	}
+	axes, err := referenceObject(position, "position")
+	if err != nil {
+		return nil, err
 	}
 	reference := map[string]interface{}{"container_index": containerIndex}
 	for _, key := range []string{"item_type", "orientation"} {
-		value, present := fields[key]
-		if !present {
-			return nil, missingField("'" + key + "'")
+		value, err := referenceField(fields, key, key)
+		if err != nil {
+			return nil, err
 		}
 		reference[key] = value
 	}
-	ticks, err := positionTicks(position)
+	ticks, err := positionTicks(axes)
 	if err != nil {
 		return nil, err
 	}
@@ -92,22 +96,23 @@ func PlacementReference(containerIndex int, placement interface{}) (map[string]i
 	return reference, nil
 }
 
-func positionTicks(position interface{}) (map[string]interface{}, error) {
-	axes, ok := position.(map[string]interface{})
-	if !ok {
-		return nil, missingField(fmt.Sprintf("position %T is not an object", position))
-	}
+func positionTicks(axes map[string]interface{}) (map[string]interface{}, error) {
 	ticks := make(map[string]interface{}, 3)
 	for _, axis := range []string{"x", "y", "z"} {
-		scalar, ok := axes[axis].(map[string]interface{})
-		if !ok {
-			return nil, missingField("'" + axis + "'")
+		path := "position." + axis
+		value, err := referenceField(axes, axis, path)
+		if err != nil {
+			return nil, err
 		}
-		value, present := scalar["ticks"]
-		if !present {
-			return nil, missingField("'ticks'")
+		scalar, err := referenceObject(value, path)
+		if err != nil {
+			return nil, err
 		}
-		integer, err := integerOf(value)
+		value, err = referenceField(scalar, "ticks", path+".ticks")
+		if err != nil {
+			return nil, err
+		}
+		integer, err := exactInteger(value, path+".ticks")
 		if err != nil {
 			return nil, err
 		}
@@ -116,8 +121,27 @@ func positionTicks(position interface{}) (map[string]interface{}, error) {
 	return ticks, nil
 }
 
-func missingField(detail string) error {
-	return planError("placement is missing a field the reference is built from: %s", detail)
+// referenceField is holder[key], refused by its path inside the placement when absent; a
+// present null is returned. O(1).
+func referenceField(holder map[string]interface{}, key, path string) (interface{}, error) {
+	value, present := holder[key]
+	if !present {
+		return nil, missingField(path)
+	}
+	return value, nil
+}
+
+// referenceObject is value when it is a JSON object; a null or any other value is missing. O(1).
+func referenceObject(value interface{}, path string) (map[string]interface{}, error) {
+	fields, ok := value.(map[string]interface{})
+	if !ok {
+		return nil, missingField(path)
+	}
+	return fields, nil
+}
+
+func missingField(path string) error {
+	return planError("placement is missing a field the reference is built from: %s", pyrepr.String(path))
 }
 
 // BuildPlan derives the execution plan for one validated result.
@@ -135,7 +159,7 @@ func BuildPlan(request, result map[string]interface{}, loadingOrders map[int][]i
 	if err != nil {
 		return nil, err
 	}
-	winnerScore, err := listOf(result["score"], "score")
+	winnerScore, err := scores(result["score"])
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +361,7 @@ func alternative(index int, winnerScore []interface{}, entry interface{}) (map[s
 	if !ok {
 		return nil, planError("alternative %d is %T, not an object", index, entry)
 	}
-	score, err := listOf(fields["score"], "score")
+	score, err := scores(fields["score"])
 	if err != nil {
 		return nil, err
 	}
@@ -372,14 +396,7 @@ func alternative(index int, winnerScore []interface{}, entry interface{}) (map[s
 // that was made with one that was not. O(s).
 func firstDifference(winner, loser []interface{}) (map[string]interface{}, error) {
 	for index := 0; index < len(winner) && index < len(loser); index++ {
-		a, err := scoreEntry(winner[index])
-		if err != nil {
-			return nil, err
-		}
-		b, err := scoreEntry(loser[index])
-		if err != nil {
-			return nil, err
-		}
+		a, b := bigOf(winner[index]), bigOf(loser[index])
 		if a.Cmp(b) != 0 {
 			return map[string]interface{}{
 				"index": index, "winner": winner[index], "alternative": loser[index],
@@ -393,44 +410,54 @@ func firstDifference(winner, loser []interface{}) (map[string]interface{}, error
 	return nil, nil
 }
 
-// scoreEntry is one score component as an exact integer; a score vector holds nothing else.
-func scoreEntry(value interface{}) (*big.Int, error) {
-	switch typed := value.(type) {
-	case int:
-		return big.NewInt(int64(typed)), nil
-	case int64:
-		return big.NewInt(typed), nil
-	case *big.Int:
-		return typed, nil
+// exactInteger is a score entry or a coordinate in ticks, refused unless it is an exact
+// integer. The reference once took int() of it, which turned 12.7 into 12, "12.5" into an
+// unwrapped error and true into 1, so a malformed result produced a different reference
+// instead of a refusal. A whole float (12.0) is refused too: a result writes integers. The
+// message quotes the reference's str() of the value, as its repr does: text for a scalar
+// (nan and inf as Python spells them), the container notation otherwise. O(1).
+func exactInteger(value interface{}, what string) (interface{}, error) {
+	switch value.(type) {
+	case int, int64, *big.Int:
+		return value, nil
 	}
-	return nil, planError("a score component is %T, not an integer", value)
+	spelled, err := text(value)
+	if err != nil {
+		spelled = jsonvalue.Text(value)
+	}
+	return nil, planError("%s must be an exact integer, got %s", what, pyrepr.String(spelled))
 }
 
-// integerOf is the reference's int() of a tick count: an integer as it is, a whole-number
-// string parsed, a float truncated toward zero and a boolean as 0 or 1.
-func integerOf(value interface{}) (interface{}, error) {
-	switch typed := value.(type) {
-	case int, int64, *big.Int:
-		return typed, nil
-	case bool:
-		if typed {
-			return int64(1), nil
-		}
-		return int64(0), nil
-	case float64:
-		if math.IsNaN(typed) || math.IsInf(typed, 0) {
-			return nil, planError("cannot convert float %s to integer", jsonvalue.FloatRepr(typed))
-		}
-		whole, _ := new(big.Float).SetFloat64(math.Trunc(typed)).Int(nil)
-		return compactInteger(whole), nil
-	case string:
-		parsed, ok := new(big.Int).SetString(strings.TrimSpace(typed), 10)
-		if !ok {
-			return nil, planError("invalid literal for int() with base 10: %s", strconv.Quote(typed))
-		}
-		return compactInteger(parsed), nil
+// scores is a result's or an alternative's score: absent or null reads as empty, a list as its
+// entries, each held to exactInteger, and anything else is refused rather than read. Unlike
+// the other lists, an empty value such as 0 or "" is refused too, as the reference refuses it.
+// O(s).
+func scores(value interface{}) ([]interface{}, error) {
+	if value == nil {
+		return []interface{}{}, nil
 	}
-	return nil, missingField(fmt.Sprintf("ticks is %T, not a number", value))
+	list, ok := value.([]interface{})
+	if !ok {
+		return nil, planError("score must be a list of exact integers")
+	}
+	entries := append([]interface{}(nil), list...)
+	for _, entry := range entries {
+		if _, err := exactInteger(entry, "score"); err != nil {
+			return nil, err
+		}
+	}
+	return entries, nil
+}
+
+// bigOf widens an entry exactInteger has already admitted.
+func bigOf(value interface{}) *big.Int {
+	switch typed := value.(type) {
+	case int:
+		return big.NewInt(int64(typed))
+	case int64:
+		return big.NewInt(typed)
+	}
+	return value.(*big.Int)
 }
 
 // compactInteger keeps an integer as int64 when it fits, the form decoded JSON uses.

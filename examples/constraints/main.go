@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 
 	"github.com/packvium/packvium-go/algorithm"
 	"github.com/packvium/packvium-go/config"
@@ -119,6 +120,50 @@ func main() {
 	compare("group -- one member cannot be placed, so none of them is", items(loose...), items(grouped...), shelf)
 
 	overhang()
+	groundContact()
+	stackDensity(tin)
+}
+
+// groundContact shows GroundContactRule: how many items an item above the floor may rest
+// on. "single" means exactly one supporter, "multiple" at least two, and "covered" puts all
+// four base corners over supporters. The default checks nothing.
+//
+// A plank spans the shelf, and two blocks fill its floor. With no rule the plank bridges
+// both blocks. Under "single" that is two supporters, so the plank moves to a shelf of its
+// own. MustBeOnFloor on the blocks keeps the solver from laying the plank down first.
+func groundContact() {
+	span := []*domain.Container{container(domain.ContainerSpec{ID: "span", InnerDimensions: dims("400", "100", "150"), MaxPayload: payload("40 kg")})}
+	blocks := spec("block", dims("200", "100", "100"), "2 kg", 2)
+	blocks.MustBeOnFloor = true
+	plank := dims("400", "100", "40")
+	single := "single"
+	ruled := spec("plank", plank, "1 kg", 1)
+	ruled.GroundContactRule = &single
+	compare("ground_contact_rule: a plank across two blocks, then allowed one supporter",
+		items(blocks, spec("plank", plank, "1 kg", 1)), items(blocks, ruled), span)
+}
+
+// stackDensity shows MaxStackDensity, a container rule: the weight any unit may bear through
+// its own footprint, itself included, per square metre. The tins are those of the
+// MaxStackedItems pair above, 800 g on a 150 x 150 mm footprint (0.0225 m2). Three high, the
+// bottom tin carries 2.4 kg, which is 106.7 kg/m2. Four high it carries 3.2 kg, which is
+// 142.2 kg/m2. So a 120 kg/m2 limit stops each column at three, as the item cap did, but for
+// a reason that scales with weight rather than count.
+func stackDensity(tin domain.Dimensions) {
+	fmt.Println("\nmax_stack_density")
+	for _, choice := range []struct {
+		label   string
+		density *units.Weight
+	}{{"no limit", nil}, {"120 kg per m2", payload("120 kg")}} {
+		floor := container(domain.ContainerSpec{ID: "column", InnerDimensions: dims("160", "160", "600"),
+			MaxPayload: payload("40 kg"), MaxStackDensity: choice.density})
+		outcome := pack(items(spec("tin", tin, "800 g", 5)), []*domain.Container{floor})
+		heights := make([]string, len(outcome.Containers))
+		for index, packed := range outcome.Containers {
+			heights[index] = strconv.Itoa(len(packed.Placements()))
+		}
+		fmt.Printf("  %-16s %d column(s), tins per column [%s]\n", choice.label+":", len(outcome.Containers), strings.Join(heights, ", "))
+	}
 }
 
 // overhang shows a load past the deck. A pallet is not a box: goods may stand a little past

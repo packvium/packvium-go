@@ -8,11 +8,14 @@ It accepts the same requests as every Packvium engine. Python, PHP, Java, .NET a
 The reference engine is the Python package, `packvium`; every release of this module is
 checked against its results byte for byte.
 
-> **Version 1.12.0.** This release corresponds to Packvium 1.12.0 in the other languages, and
-> it was checked against the 1.12.0 conformance corpus: every packing request, every commerce case, the
-> execution plan and operational artifact of every expected result, every structured request
-> error, every plan-revision case and every result-validation case. Field names, status codes and the objective vector stay
-> the same for all of 1.x.
+> **Version 1.13.0.** This release corresponds to Packvium 1.13.0 in the other languages, and
+> it was checked against the 1.13.0 conformance corpus: every packing request, every commerce
+> case, the execution plan and operational artifact of every expected result, every structured
+> request error, every plan-revision case and every result-validation case. Field names, status
+> codes and the objective vector stay the same for all of 1.x. A release can still change what
+> an answer reports: 1.13.0 refuses a fractional number in a commerce policy value or request
+> context, and an execution plan whose ticks or scores are not exact integers, so read the
+> [changelog](CHANGELOG.md) before you upgrade.
 
 ## Contents
 
@@ -20,6 +23,7 @@ checked against its results byte for byte.
 - [Quick start](#quick-start)
 - [Packing with domain objects](#packing-with-domain-objects)
 - [The JSON request API](#the-json-request-api)
+- [Errors](#errors)
 - [Constraints and objectives](#constraints-and-objectives)
 - [The optimality bound and gap](#the-optimality-bound-and-gap)
 - [Boxes cut to measure, flat bags and stacking groups](#boxes-cut-to-measure-flat-bags-and-stacking-groups)
@@ -27,6 +31,7 @@ checked against its results byte for byte.
 - [The money ceiling, the measure grammar and the hull cap](#the-money-ceiling-the-measure-grammar-and-the-hull-cap)
 - [Placement ids and rotations](#placement-ids-and-rotations)
 - [Nested packing](#nested-packing)
+- [Solver profiles](#solver-profiles)
 - [Commerce](#commerce)
 - [Execution plans](#execution-plans)
 - [Operator locks](#operator-locks)
@@ -45,7 +50,7 @@ checked against its results byte for byte.
 ## Install
 
 ```bash
-go get github.com/packvium/packvium-go@v1.12.0
+go get github.com/packvium/packvium-go@v1.13.0
 ```
 
 Go 1.13 or newer. The module is checked on a real Go 1.13 toolchain, so projects that
@@ -121,10 +126,10 @@ box, err := domain.NewContainer(domain.ContainerSpec{
 `Status` (such as `optimal`, `feasible`, `best_found` or `infeasible`), the packed
 `Containers` with their placements, `Unpacked` with a reason code for every item left out,
 and `Score`, the objective vector. `config.Default(profile)` gives the options for one of the
-`config.Fast`, `config.Balanced`, `config.Quality` and `config.ExactSmall` profiles; change
-fields on it, then call `config.New`. `serialization.EncodeResult(result, "mm", "g")` turns
-the result into the JSON form every engine shares. [`examples/basic`](examples/basic) is the
-whole program.
+`config.Fast`, `config.Balanced`, `config.Quality` and `config.ExactSmall` profiles
+([Solver profiles](#solver-profiles)); change fields on it, then call `config.New`.
+`serialization.EncodeResult(result, "mm", "g")` turns the result into the JSON form every
+engine shares. [`examples/basic`](examples/basic) is the whole program.
 
 ## The JSON request API
 
@@ -151,19 +156,9 @@ if err != nil {
 fmt.Println(result["status"]) // feasible
 ```
 
-A request no engine may answer is refused with a `*domain.InvalidRequestError` that names
-the bad value: `Code` is `invalid_request`, `Reason` one of a closed set (`missing_field`,
-`wrong_type`, `below_minimum`, `above_maximum`, `negative_measure`, `invalid_unit`,
-`duplicate_id`, `not_allowed`, `invalid_value`), `Field` the RFC 6901 pointer of the value,
-and the message is the one every engine writes, such as
-`invalid_request: /items/0/quantity: must be at least 1`. Every number below the minimum the
-request schema gives it, and every negative length or weight, is refused this way.
-
-```go
-if refusal, ok := err.(*domain.InvalidRequestError); ok {
-	fmt.Println(refusal.Reason, refusal.Field) // below_minimum /items/0/quantity
-}
-```
+A request that breaks one of the rules below is refused before any search runs;
+[Errors](#errors) shows what comes back and how to read it. Every number below the minimum
+the request schema gives it, and every negative length or weight, is refused this way.
 
 The request schema closes `configuration` and its `effort_budget`, and so does the engine: a
 key they do not declare is refused with reason `not_allowed` and its own pointer, never
@@ -213,14 +208,6 @@ if errors.As(err, &refusal) {
 }
 ```
 
-A request with several mistakes is refused for the first in one documented order: an
-unsupported field, the units, the output units, the configuration, each item, the item ids,
-each container, the container ids, the fixed placements.
-
-The other refusals keep their own types: `*serialization.UnsupportedFeatureError`,
-`*algorithm.UnknownSolverError` and `*algorithm.UnknownObjectiveError` (for a configuration
-built in Go; a JSON request names them as `not_allowed`), and `*policy.PolicyError`.
-
 A request built from domain objects is held to the same rules. A constructor that refuses
 its own value (`domain.NewItem`, `domain.NewContainer`, `config.New`, a measure) returns a
 `*domain.ObjectRefusal` whose `Reason` is the schema's reason for the value and whose message
@@ -229,17 +216,75 @@ is the detail alone, because the object does not yet know where in a request it 
 with the JSON path's `*domain.InvalidRequestError`, field and message included: a quantity or
 count past 2^53 - 1, an empty stacking group name, a repeated id, a fixed placement whose
 container instance is below 1.
-[`examples/errors`](examples/errors) turns each kind into the response a web handler
-would send.
 
-Every field the schema names is implemented; a combination of fields with no defined meaning
-(`pallet_overhang_limit` beside `axles`, say) is refused with `unsupported_feature` rather than
-answered as though one of them were absent.
 Numbers decoded by `encoding/json` are `float64`, which cannot hold integers above 2^53
 exactly; quantities, dimensions and weights in a request are small or written as strings,
 and the `cmd/packvium` program decodes every integer exactly.
 [`examples/serialization`](examples/serialization) shows the contract, and which mistakes
 are refused and which are ignored.
+
+## Errors
+
+A request that no engine may answer is refused, before anything is solved, with a
+`*domain.InvalidRequestError`, returned as the `error`. It names the problem instead of
+describing it:
+
+```go
+_, err := serialization.Pack(map[string]interface{}{
+	"items": []interface{}{map[string]interface{}{"id": "box", "quantity": 0,
+		"dimensions": map[string]interface{}{"length": "50", "width": "50", "height": "50"}}},
+	"containers": []interface{}{map[string]interface{}{"id": "carton",
+		"inner_dimensions": map[string]interface{}{"length": "100", "width": "100", "height": "100"}}},
+})
+var refusal *domain.InvalidRequestError
+if errors.As(err, &refusal) {
+	fmt.Println(refusal.Code)   // invalid_request
+	fmt.Println(refusal.Reason) // below_minimum
+	fmt.Println(refusal.Field)  // /items/0/quantity -- a JSON Pointer into your request
+	fmt.Println(refusal)        // invalid_request: /items/0/quantity: must be at least 1
+}
+```
+
+`Reason` is one of `missing_field`, `wrong_type`, `below_minimum`, `above_maximum`,
+`negative_measure`, `invalid_unit`, `duplicate_id`, `not_allowed` or `invalid_value`, the list
+`domain.RequestErrorReasons` holds. `Field` is an RFC 6901 JSON Pointer: `~1` stands for `/`
+and `~0` for `~` inside a key, and `""` means the request as a whole, whose message is then
+`invalid_request: <detail>`. `Detail` is the rule in words. The message is the same in every
+Packvium engine. Branch on `Reason` and `Field`, and show the message to a person.
+
+Go has no separate type for a fixed-placement refusal, where Python has a
+`FixedPlacementError` subclass: it is the same `*domain.InvalidRequestError`, with `Code`
+`invalid_fixed_placement` (`domain.InvalidFixedPlacementCode`), and `IsFixedPlacementError()`
+reports it. Its message is `invalid_fixed_placement: <detail>`, without the field. The reason
+is `malformed` (`Field` points at the bad value), `invalid_value` (a `placement_id` that is not
+the one the entry's own fields spell, or a signed orientation on an item that is not a
+`convex_hull`) or `cannot_hold` (the fixed items are not a valid packing on their own, and
+`Field` is `/fixed_placements`).
+
+A request that breaks several rules reports the first one, in a fixed order that does not
+depend on how the request was written: an unsupported field, then `units`, `output`,
+`currency`, `configuration`, each item, the item ids, each container, the container ids and
+the fixed placements. A field or combination this engine does not implement returns a
+`*serialization.UnsupportedFeatureError` before any request error. It carries no code, reason
+or field: its message starts `unsupported_feature:` and names what is refused. Every field the
+schema names is implemented, so only combinations with no defined meaning reach it, such as a
+`pallet_overhang_limit` beside `axles` (`container.pallet_overhang_limit+axles`).
+
+An unknown `objective`, access direction or `configuration.solvers` name in a JSON request is
+refused with reason `not_allowed` and the JSON Pointer of the bad value. Built in Go, the same
+mistakes keep their own types: `*algorithm.UnknownObjectiveError`,
+`*domain.InvalidDirectionError` and `*algorithm.UnknownSolverError`. `*policy.PolicyError` is a
+policy the engine cannot honour exactly as written. A constructor's own refusal is a
+`*domain.ObjectRefusal`, as [The JSON request API](#the-json-request-api) describes.
+
+The commerce functions return a `*commerce.InputError` for a tariff document or quote request
+that is not well formed; see [Commerce](#commerce).
+[docs/ERRORS.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/ERRORS.md)
+lists every reason, the order and how to handle each case.
+
+A request that is valid but does not fit completely is not an error: the result lists what
+was left out, and why, in `unpacked_items`. [`examples/errors`](examples/errors) turns each
+kind into the response a web handler would send.
 
 ## Constraints and objectives
 
@@ -285,8 +330,7 @@ for _, left := range result.Unpacked {
 ```
 
 [`examples/constraints`](examples/constraints) and [`examples/objectives`](examples/objectives)
-build loads where each rule changes the answer, and so does each of six of the seven
-objectives (all but `maximum_volume`).
+build loads where each rule changes the answer, and so does each of the seven objectives.
 
 With the default `MinimumSupportRatio` of 0 an item may stand above the floor with nothing
 under it. Such a result ends its `Warnings` with one line, the same in every engine, so a
@@ -558,7 +602,10 @@ Every Packvium engine reads the same numbers the same way.
 - **Commerce integers are exact.** Every integer in a commerce document or request lies within
   +/-(2^53 - 1); anything outside is refused at its path with `expected an exact integer`
   before any quote arithmetic, and a tariff's zone map checks every zone's type, in code-point
-  order of the zone, before any sign.
+  order of the zone, before any sign. A whole number written as a float (`2.0`) is that
+  integer; a fraction or a boolean is refused. Every number in a policy predicate's `value`
+  and in `request.context`, nested ones included, is held to the same rule, an object's keys
+  walked in code-point order, so `2.0` in a rule equals `2` in the context.
 - **One measure grammar.** A measure is an integer, a decimal (`12.5`), a fraction (`3/4`) or a
   mixed number (`1 1/2`) in ASCII digits, optionally followed by a unit, or the
   `{"value": ..., "unit": ...}` object. Exponents (`1e2`), digit separators (`1_00`),
@@ -670,6 +717,35 @@ fmt.Println(len(cartons.Containers), pallet.Score)
 ```
 
 [`examples/nested`](examples/nested) compares widths 1 and 3 on the same order.
+
+## Solver profiles
+
+`solver_profile` in JSON, or the `Profile` of a `config.Options`, picks how hard the search
+tries:
+
+| Profile | What it runs |
+| --- | --- |
+| `fast` | One ordering and one solver, plus one homogeneous-block start when the order has more than one item type. |
+| `balanced` (default) | The extreme-point and layer searches over several item orderings, plus a homogeneous-block start. |
+| `quality` | More orderings, more searches (homogeneous blocks, extreme points, maximal spaces, layers), a beam over container plans, and exact search for small orders. Slower. |
+| `exact_small` | Bounded exact search when the order has at most `exact_item_limit` items (7, counting quantity). Above that, the `balanced` searches without its block start. |
+
+Over JSON every profile defaults to `time_limit_ms` 1000, eight orderings (one under `fast`)
+and `alternatives: 3`, the winner included. JSON `quality` also raises the candidates per item
+and the beam width to 16, and the container-plan node limit to 100,000.
+
+Go has no constructor per profile, where Python has `PackingConfig.fast()` and the rest:
+`config.Default(profile)` returns the `Options` Python's constructor would build, and
+`config.New` validates them. `config.Default(config.Fast)`, `config.Balanced`, `config.Quality`
+and `config.ExactSmall` set `TimeLimitMS` to 200, 1000, 5000 and 10000. `config.Fast` keeps 1
+ranked answer (`TopK`), and `config.Quality` runs 24 orderings and keeps 5, with the JSON
+`quality` breadth. So `"solver_profile": "quality"` in JSON searches less than
+`config.Default(config.Quality)` unless you set `multi_start_orders`, `alternatives` and
+`time_limit_ms` to match.
+
+An `effort_budget` (`Options.EffortBudget`, a `*config.EffortBudget`, in Go) makes any profile
+reproducible; see [Determinism](#determinism). The cross-engine detail is in
+[docs/GUIDE.md](https://github.com/packvium/packvium-python/blob/v1.13.0/docs/GUIDE.md#choosing-a-solver-profile).
 
 ## Commerce
 
@@ -847,7 +923,8 @@ support and top load counted. They come back marked `"fixed": true`, and the ind
 validator refuses an answer that drops, moves or invents one. A fixed set that is not a valid
 packing on its own is refused before any search with a `*domain.InvalidRequestError` whose
 `Code` is `invalid_fixed_placement`, reason `malformed` for an entry that is not the schema's
-shape (nothing is coerced) or `cannot_hold`. With domain objects the same is
+shape (nothing is coerced), `invalid_value` or `cannot_hold`; see [Errors](#errors). With
+domain objects the same is
 `packer.New(cfg, nil).PackWithFixedPlacements(items, containers, fixed)`.
 
 Package `revisions` records what changed against an approved plan as
@@ -962,11 +1039,13 @@ output uses the notation shared by every Packvium language.
 | [`basic`](examples/basic) | The smallest useful call: items go in and placements come out. | `go run ./examples/basic` |
 | [`checkout`](examples/checkout) | A shop's checkout: map product rows and a cart onto a request, and read the parcels back. | `go run ./examples/checkout` |
 | [`fulfilment`](examples/fulfilment) | A warehouse job: choose the carrier service a policy allows, pack, check the plan with the validator, and price every parcel. | `go run ./examples/fulfilment` |
-| [`objectives`](examples/objectives) | Six of the seven objectives (all but `maximum_volume`), each on a load where it chooses differently. | `go run ./examples/objectives` |
-| [`constraints`](examples/constraints) | Upright-only, floor-only, top-load limits and tags, and how to read why an item was refused. | `go run ./examples/constraints` |
+| [`objectives`](examples/objectives) | All seven objectives, each on a load where it chooses differently, `maximum_volume` against the default included. | `go run ./examples/objectives` |
+| [`constraints`](examples/constraints) | Upright-only, floor-only, top-load limits and tags, what an item may rest on and how much a floor may bear, and how to read why an item was refused. | `go run ./examples/constraints` |
+| [`policy`](examples/policy) | Packing rules with an id, a version and a site: keep chemicals from food everywhere, and lithium in a rated box only where one warehouse says so. | `go run ./examples/policy` |
+| [`stacking_groups`](examples/stacking_groups) | Which goods may rest directly on which: glass that carries only glass or cartons, never drums. | `go run ./examples/stacking_groups` |
 | [`units`](examples/units) | Why there are no floats: fractional inches, exact ticks, and a refusal caused by a single tick. | `go run ./examples/units` |
 | [`serialization`](examples/serialization) | The JSON contract, and which mistakes are refused and which are ignored. | `go run ./examples/serialization` |
-| [`shapes`](examples/shapes) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, two copies of one wedge under a signed rotation, a cushion that compresses until the crush limit refuses it, and a flat and a gusseted pouch. | `go run ./examples/shapes` |
+| [`shapes`](examples/shapes) | Items that do not fill their box: wedges sharing a crate as `convex_hull`, two copies of one wedge under a signed rotation, a cushion that compresses until the crush limit refuses it, a flat and a gusseted pouch, and a pouch standing on its bottom gusset. | `go run ./examples/shapes` |
 | [`nested`](examples/nested) | Units go into cartons and cartons go onto a pallet, in one call, greedily and with a beam across levels. | `go run ./examples/nested` |
 | [`extensions`](examples/extensions) | Custom placement rules, item orders and candidate scorers plugged into the solver. | `go run ./examples/extensions` |
 | [`commerce`](examples/commerce) | Rate a shipment, apply an eligibility rule and pin a catalog version. | `go run ./examples/commerce` |
@@ -1038,8 +1117,8 @@ places, none of which shows up in the conformance corpus:
 
 ## Versions and milestones
 
-The module's versions follow the Packvium releases: 1.12.0 here answers every request the way
-Packvium 1.12.0 does in the other languages. Within 1.x, field names, status codes and the
+The module's versions follow the Packvium releases: 1.13.0 here answers every request the way
+Packvium 1.13.0 does in the other languages. Within 1.x, field names, status codes and the
 objective vector do not change. What each release added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Testing

@@ -259,9 +259,21 @@ func mean(values []float64) float64 {
 // produced.
 type Publisher func() (int64, error)
 
+// requireApprovalTime refuses a time the record would refuse before anything is published:
+// a registry append cannot be taken back.
+func requireApprovalTime(approvedAt int64) error {
+	if approvedAt < 0 {
+		return fmt.Errorf("approved_at cannot be negative")
+	}
+	return nil
+}
+
 // Approve is the generic path from a recommendation to a registry change: it calls publish
 // exactly once and records the version it returns. Nothing in Propose can reach this.
 func Approve(recommendation Recommendation, at int64, publish Publisher) (ApprovalRecord, error) {
+	if err := requireApprovalTime(at); err != nil {
+		return ApprovalRecord{}, err
+	}
 	version, err := publish()
 	if err != nil {
 		return ApprovalRecord{}, err
@@ -273,6 +285,9 @@ func Approve(recommendation Recommendation, at int64, publish Publisher) (Approv
 // registry, noting which recommendation it came from.
 func ApproveCatalog(recommendation Recommendation, registry *commerce.CatalogRegistry, snapshot *commerce.CatalogSnapshot,
 	approvedAt, effectiveAt int64) (ApprovalRecord, error) {
+	if err := requireApprovalTime(approvedAt); err != nil {
+		return ApprovalRecord{}, err
+	}
 	version, err := registry.Publish(snapshot, big.NewInt(effectiveAt), big.NewInt(approvedAt),
 		"approved recommendation "+recommendation.RecommendationID())
 	if err != nil {
@@ -295,6 +310,9 @@ type PolicyChange struct {
 // as a new version of the rule, giving the recommendation as its reason.
 func ApprovePolicy(recommendation Recommendation, registry *commerce.PolicyRegistry, change PolicyChange,
 	approvedAt int64) (ApprovalRecord, error) {
+	if err := requireApprovalTime(approvedAt); err != nil {
+		return ApprovalRecord{}, err
+	}
 	rule, err := registry.Publish(change.RuleID, commerce.PolicyRuleTerms{
 		Scope: change.Scope, Action: change.Action, Predicates: change.Predicates,
 		Priority: big.NewInt(change.Priority), EffectiveAt: big.NewInt(change.EffectiveAt),

@@ -16,8 +16,8 @@ import (
 	"testing"
 )
 
-// The Python examples' output at v1.12.0, kept beside the programs so the test runs wherever
-// the module does, with no checkout of the suite repository.
+// The Python examples' output at the suite version, kept beside the programs so the test runs
+// wherever the module does, with no checkout of the suite repository.
 const referenceDirectory = "testdata"
 
 // languageWording lists, per example, each Go line that differs from the reference only in

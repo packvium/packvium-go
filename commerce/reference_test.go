@@ -9,7 +9,10 @@ import (
 // reference engine's packvium.commerce at v1.0.0; the three cases whose answer changed in
 // v1.9.0 (a non-string needle, a negative resolved_at) were rerun at v1.9.0, and the two
 // quotes whose integers pass 2^53 - 1 were rerun at v1.12.0, which refuses them at the
-// integer. Every entry
+// integer. The three cases whose answer changed when a whole float became that integer and
+// every predicate value and context entry was held to it (two big-int policies, a 1.0
+// weight) were rerun at the 1.13.0 working tree, which also produced the eight cases from
+// policy-whole-float-in-list-equals-integer on. Every entry
 // carries exactly one of: "result" (the canonical JSON answer), "input_error" (the
 // CommerceInputError message) or "failure" (an error the reference raises outside its input-error type).
 func TestReferenceCases(t *testing.T) {

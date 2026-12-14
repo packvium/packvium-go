@@ -280,6 +280,40 @@ func TestAPolicyApprovalPublishesAVersionedRule(t *testing.T) {
 	}
 }
 
+// A registry append cannot be taken back, so the time is checked before anything publishes:
+// after each refusal the next approval is still the registry's first version.
+func TestANegativeApprovalTimePublishesNothing(t *testing.T) {
+	const negative = "approved_at cannot be negative"
+	calls := 0
+	_, err := Approve(recommendation(t), -1, func() (int64, error) {
+		calls++
+		return 7, nil
+	})
+	if err == nil || err.Error() != negative || calls != 0 {
+		t.Fatalf("got %v after %d calls", err, calls)
+	}
+	catalogs := catalogRegistry(t)
+	if _, err := ApproveCatalog(recommendation(t), catalogs, &commerce.CatalogSnapshot{}, -1, 2000); err == nil || err.Error() != negative {
+		t.Fatalf("got %v", err)
+	}
+	if record, err := ApproveCatalog(recommendation(t), catalogs, &commerce.CatalogSnapshot{}, 1000, 2000); err != nil || record.PublishedVersion() != 1 {
+		t.Fatalf("%v %v", record, err)
+	}
+	predicate, err := commerce.NewPolicyPredicate(commerce.ScopeHazmat, "class", commerce.OperatorEquals, "1.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies := commerce.NewPolicyRegistry()
+	change := PolicyChange{RuleID: "no-hazmat-air", Scope: commerce.ScopeHazmat, Action: commerce.ActionReject,
+		Predicates: []commerce.PolicyPredicate{predicate}, Priority: 10, EffectiveAt: 2000}
+	if _, err := ApprovePolicy(recommendation(t), policies, change, -1); err == nil || err.Error() != negative {
+		t.Fatalf("got %v", err)
+	}
+	if record, err := ApprovePolicy(recommendation(t), policies, change, 1000); err != nil || record.PublishedVersion() != 1 {
+		t.Fatalf("%v %v", record, err)
+	}
+}
+
 // The registry still refuses what it would refuse from a document: the approval path is not
 // a way around admission.
 func TestAPolicyApprovalOutsideTheVocabularyIsRefused(t *testing.T) {

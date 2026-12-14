@@ -1,5 +1,4 @@
-// Objectives: six of the seven objectives (all but `maximum_volume`), and the loads where
-// they disagree.
+// Objectives: seven ways to be "best", and the loads where they disagree.
 //
 // Run it from packvium-go/:
 //
@@ -10,9 +9,10 @@
 // different question than you meant to ask. This example builds loads where two objectives
 // genuinely pick different containers, so the difference is visible rather than asserted.
 //
-// The score is always a lexicographic vector of exact integers, never a float. For the six
-// shown here its first key is unpacked_count, so none will leave an item behind to save
-// money; `maximum_volume` leads with the share of the requested volume left behind instead. Ratios are parts per million.
+// The score is always a lexicographic vector of exact integers, never a float, and its first
+// key is unpacked_count: no objective will leave an item behind to save money. The one
+// exception is `maximum_volume`, which ranks the unpacked share of the volume first. Ratios
+// are parts per million.
 package main
 
 import (
@@ -80,14 +80,35 @@ func main() {
 	}
 	fmt.Println("maximum_value    ", "packed:", list(kept), "left behind:", list(left))
 
-	// Every objective above except the two weight-priced ones states a lower bound on its
-	// score: no packing that obeys the request can score below it. Here the bound equals the
-	// score, so no packing could leave less value behind. The status stays best_found rather
+	// Every objective above states a lower bound on its score: no packing that obeys the
+	// request can score below it. Here the bound equals the score, so no packing could leave
+	// less value behind. The status stays best_found rather
 	// than optimal only because two items were left out; a result short of its bound carries
 	// the gap instead (gap_key, absolute_gap, relative_gap).
 	bound, _ := outcome.Optimality.Attribute("lower_bound")
 	fmt.Println("maximum_value    ", outcome.Optimality.Code(), "bound:", integers(bound.([]interface{})),
 		"score:", integers(outcome.Score))
+
+	byVolume()
+}
+
+// byVolume shows `maximum_volume`: load the most cubic metres, even at the cost of more items
+// left behind. Its first key is the unpacked share of the volume, in parts per million, not
+// the unpacked count. The one crate holds either the long case or the three short ones.
+// `default` keeps the count of unpacked items lowest and leaves the long case.
+// `maximum_volume` keeps the unpacked volume lowest and leaves the three short ones.
+func byVolume() {
+	loads := []*domain.Item{sized("long", "200", "100", "100", 1), sized("short", "100", "100", "50", 3)}
+	one := int64(1)
+	oneCrate := []*domain.Container{container("crate", "", 0, nil, &one)}
+	for _, objective := range []string{"default", "maximum_volume"} {
+		outcome := solve(options(objective), loads, oneCrate)
+		var left []string
+		for _, unpacked := range outcome.Unpacked {
+			left = append(left, unpacked.Instance.Item().ID())
+		}
+		fmt.Printf("%-17s left behind: %s score: %s\n", objective, list(left), integers(outcome.Score))
+	}
 }
 
 // integers spells a list of integers in the bracketed, comma-separated notation every
@@ -183,6 +204,17 @@ func item(id, weight string, quantity int64, value *int64) *domain.Item {
 	check(err)
 	spec := domain.NewItemSpec(id, size)
 	spec.Weight, spec.Quantity, spec.Value = parseWeight(weight), quantity, value
+	created, err := domain.NewItem(spec)
+	check(err)
+	return created
+}
+
+// sized is a 1 kg item of the given size, for loads where shape rather than value decides.
+func sized(id, length, width, height string, quantity int64) *domain.Item {
+	size, err := domain.DimensionsOf(length, width, height, "mm")
+	check(err)
+	spec := domain.NewItemSpec(id, size)
+	spec.Weight, spec.Quantity = parseWeight("1 kg"), quantity
 	created, err := domain.NewItem(spec)
 	check(err)
 	return created
