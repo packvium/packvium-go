@@ -63,18 +63,45 @@ func normalise(value interface{}) (interface{}, error) {
 	return value, nil
 }
 
+// LongestExactInteger is the longest integer literal read exactly: Python's own limit for
+// int(), shared by the Java and .NET readers. A longer one is read as plus or minus 10^4300
+// rather than converted, which costs time growing faster than the literal. Every
+// request rule judges an integer by value and both are past every bound, so the answer is the
+// literal's own at any length.
+const LongestExactInteger = 4300
+
+var pastLongest = new(big.Int).Exp(big.NewInt(10), big.NewInt(LongestExactInteger), nil)
+
 func number(text string) (interface{}, error) {
 	if strings.ContainsAny(text, ".eE") {
-		return strconv.ParseFloat(text, 64)
+		return fraction(text)
 	}
 	if value, err := strconv.ParseInt(text, 10, 64); err == nil {
 		return value, nil
+	}
+	if digits := strings.TrimPrefix(text, "-"); len(digits) > LongestExactInteger {
+		if len(digits) < len(text) {
+			return new(big.Int).Neg(pastLongest), nil
+		}
+		return new(big.Int).Set(pastLongest), nil
 	}
 	value, ok := new(big.Int).SetString(text, 10)
 	if !ok {
 		return nil, fmt.Errorf("invalid number %s", text)
 	}
 	return value, nil
+}
+
+// fraction is a fraction literal as Python's float() reads it: one past float64's range is an
+// infinity, not an error, so a rule refuses it at its field as every other engine does.
+// The range error is read off *strconv.NumError itself: NumError gained Unwrap only in Go 1.14,
+// so errors.Is misses it on Go 1.13.
+func fraction(text string) (float64, error) {
+	value, err := strconv.ParseFloat(text, 64)
+	if numberError, ok := err.(*strconv.NumError); ok && numberError.Err == strconv.ErrRange {
+		return value, nil
+	}
+	return value, err
 }
 
 // Indented is the reference CLI's json.dumps(indent=2, sort_keys=True, ensure_ascii=False).

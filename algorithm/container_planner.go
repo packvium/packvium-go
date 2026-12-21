@@ -41,19 +41,32 @@ func orderedContainers(containers []*domain.Container) []*domain.Container {
 	return out
 }
 
+// maximumContainers is the containers a plan may open: max_containers, or else every type's
+// quantity summed. The sum saturates at math.MaxInt64 instead of wrapping: 1,025 types
+// at the admitted ceiling of 2^53 - 1 pass 2^63 - 1, and a wrapped budget opened no container.
+// Saturating keeps the answer exact, because no plan opens anywhere near 2^63 - 1 containers.
+// O(c) for c container types.
 func maximumContainers(containers []*domain.Container, items []domain.ItemInstance, cfg *config.PackingConfig) int64 {
 	if limit := cfg.MaxContainers(); limit != nil {
 		return *limit
 	}
 	total := int64(0)
 	for _, container := range containers {
-		if quantity := container.Quantity(); quantity != nil {
-			total += *quantity
-		} else {
-			total += int64(len(items))
+		quantity := int64(len(items))
+		if limit := container.Quantity(); limit != nil {
+			quantity = *limit
 		}
+		total = saturatingAdd(total, quantity)
 	}
 	return total
+}
+
+// saturatingAdd is a + b for non-negative operands, held at math.MaxInt64 past it.
+func saturatingAdd(a, b int64) int64 {
+	if b > math.MaxInt64-a {
+		return math.MaxInt64
+	}
+	return a + b
 }
 
 // inventory is the containers left per type, in request order; a nil count is unlimited.
@@ -108,10 +121,70 @@ type trial struct {
 	solution SingleContainerSolution
 }
 
-// greedy runs rounds: each round packs every container type and commits the best one.
-// O(rounds * c * S).
+// greedy is the greedy container plan; under lowest_cost, the cheaper of two.
+// Opening the container that seats the most pieces is right when one box holds the order, and
+// opening the one whose projected cost is least is right when several cheap boxes hold it: on
+// 73 conformance requests each lost to the other somewhere. Both plans are built and the
+// objective's own score keeps the better, the first on a tie, so no answer costs more than
+// before. Twice the container-planning work, for this objective only: O(rounds * c * S) as
+// before with a constant of two, plus O(p) to score each plan.
 func (p *containerPlanner) greedy(solver SingleContainerSolver, items []domain.ItemInstance, start plan, reached bool,
 	containers []*domain.Container, cfg *config.PackingConfig, stats *SearchStats, deadline *Deadline) planOutcome {
+	first := p.greedyPlan(solver, items, start, reached, containers, cfg, stats, deadline, false)
+	if _, defaultSelector := p.selector.(DefaultContainerSelector); cfg.Objective() != "lowest_cost" || !defaultSelector {
+		return first
+	}
+	if first.reached || deadline.Expired() || !projectedCostCanBeat(first.packed, containers) {
+		return first
+	}
+	projected := p.greedyPlan(solver, items, start, reached, containers, cfg, stats, deadline, true)
+	if projected.reached {
+		return first
+	}
+	firstScore := planScore(plan{packed: first.packed}, unpackedInstances(first.unpacked), cfg)
+	projectedScore := planScore(plan{packed: projected.packed}, unpackedInstances(projected.unpacked), cfg)
+	if projectedScore.Compare(firstScore) < 0 {
+		return projected
+	}
+	return first
+}
+
+func unpackedInstances(unpacked []domain.UnpackedItem) []domain.ItemInstance {
+	instances := make([]domain.ItemInstance, len(unpacked))
+	for index, item := range unpacked {
+		instances[index] = item.Instance
+	}
+	return instances
+}
+
+// projectedCostCanBeat reports whether the projected-cost greedy plan could cost less than
+// packed. Not when every type costs the same: the projected cost then orders trials
+// as the pieces they seat do, so the plan would be the same. Not when packed already costs no
+// more than the cheapest type, since any plan opens at least one container. O(c + p).
+func projectedCostCanBeat(packed []*domain.PackedContainer, containers []*domain.Container) bool {
+	cheapest, dearest := containers[0].CostMinor(), containers[0].CostMinor()
+	madeToMeasure := false
+	for _, container := range containers {
+		cheapest = ints.Min(cheapest, container.CostMinor())
+		dearest = ints.Max(dearest, container.CostMinor())
+		madeToMeasure = madeToMeasure || container.MadeToMeasure() != nil
+	}
+	// A made-to-measure box is priced as fabricated, so its trials differ in cost.
+	if cheapest == dearest && !madeToMeasure {
+		return false
+	}
+	opened := new(big.Int)
+	for _, box := range packed {
+		opened.Add(opened, big.NewInt(box.Container().CostMinor()))
+	}
+	return opened.Cmp(big.NewInt(cheapest)) > 0
+}
+
+// greedyPlan runs rounds: each round packs every container type and commits the best one.
+// O(rounds * c * S).
+func (p *containerPlanner) greedyPlan(solver SingleContainerSolver, items []domain.ItemInstance, start plan,
+	reached bool, containers []*domain.Container, cfg *config.PackingConfig, stats *SearchStats,
+	deadline *Deadline, projectedCost bool) planOutcome {
 	remaining := start.remaining
 	packed := append([]*domain.PackedContainer(nil), start.packed...)
 	exhaustive, dominantLattice := start.exhaustive, start.dominant
@@ -145,7 +218,7 @@ func (p *containerPlanner) greedy(solver SingleContainerSolver, items []domain.I
 				}
 				continue
 			}
-			trials = append(trials, trial{p.roundScore(one, len(remaining), cfg), one})
+			trials = append(trials, trial{p.roundScore(one, len(remaining), cfg, projectedCost), one})
 			if reached {
 				break
 			}
@@ -312,7 +385,7 @@ func (p *containerPlanner) madeToMeasureTrial(solver SingleContainerSolver, cont
 			if one.State.PlacementCount() == int64(len(items)) {
 				return fabricated, trials
 			}
-			key := p.roundScore(fabricated, len(items), cfg)
+			key := p.roundScore(fabricated, len(items), cfg, false)
 			if best == nil || key.Compare(bestKey) < 0 {
 				best, bestKey = &fabricated, key
 			}
@@ -364,10 +437,20 @@ func withoutIDs(items []domain.ItemInstance, ids map[string]bool) []domain.ItemI
 // built: a made-to-measure trial carries its fabricated box, so the key prices the box that
 // ships, never the machine maximum.
 func (p *containerPlanner) roundScore(one SingleContainerSolution, remainingCount int,
-	cfg *config.PackingConfig) SortKey {
+	cfg *config.PackingConfig, projectedCost bool) SortKey {
 	container := one.State.Container
 	billed := cfg.Objective() == "shipping_cost" || cfg.Objective() == LandedCostObjective
 	if !billed || cfg.DimensionalWeightDivisor() == nil {
+		if projectedCost {
+			// The round keeps the trial whose container, opened as often as the round's
+			// items would need, costs least, not the one that seated the most pieces. The product
+			// is exact: 2^53 - 1 times a million items passes 64 bits. O(1).
+			placed := ints.Max(one.State.PlacementCount(), 1)
+			needed := (int64(remainingCount) + placed - 1) / placed
+			projected := new(big.Int).Mul(big.NewInt(container.CostMinor()), big.NewInt(needed))
+			return SortKey{Big(projected), Int(-one.State.PlacementCount()), Int(container.CostMinor()),
+				Big(new(big.Int).Sub(container.InnerDimensions().Volume(), one.State.UsedVolume)), Str(container.ID())}
+		}
 		if _, defaultSelector := p.selector.(DefaultContainerSelector); defaultSelector && ranksByVolume(cfg) {
 			// The round keeps the trial that loaded the most volume, not the one that seated
 			// the most pieces. A caller's own selector is left alone.

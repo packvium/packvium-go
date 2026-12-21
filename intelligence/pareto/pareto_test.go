@@ -327,3 +327,32 @@ func TestTheTwoAxisSweepAgreesWithThePairwiseFrontier(t *testing.T) {
 		}
 	}
 }
+
+// Every finite metric is admitted as given, the owner's decision of 2026-12-19. This
+// replaces TestAMetricOutsideTheExactRangeIsRefused, which pinned the refusal.
+func TestEveryFiniteMetricIsAdmittedAsGiven(t *testing.T) {
+	for _, value := range []float64{1 << 53, -(1 << 53), 1e300, 3628738960000000000.0, 1<<53 - 1, -(1<<53 - 1), 0.5, math.Inf(1), math.Inf(-1)} {
+		candidate, err := NewCandidateResult("p", "e", map[string]float64{"cost": value})
+		if err != nil || candidate.Metrics()["cost"] != value {
+			t.Fatalf("%v: %v", value, err)
+		}
+	}
+}
+
+func TestValuesPastTheRangeAreOrderedByExactValue(t *testing.T) {
+	lowerIsBetter := map[string]bool{"cost": false}
+	cost := func(value float64) map[string]float64 { return map[string]float64{"cost": value} }
+	for _, pair := range [][2]float64{{1<<53 - 1, 1 << 53}, {1 << 53, 1<<53 + 2}, {-(1<<53 + 2), -(1 << 53)},
+		{3628738960000000000.0, 3628738960000000512.0}, {1<<53 - 1, 3628738960000000000.0}, {1e300, math.Inf(1)}, {math.Inf(-1), -1e300}} {
+		smaller, larger := pair[0], pair[1]
+		for _, c := range []struct {
+			left, right float64
+			want        bool
+		}{{smaller, larger, true}, {larger, smaller, false}, {larger, larger, false}} {
+			got, err := Dominates(cost(c.left), cost(c.right), lowerIsBetter)
+			if err != nil || got != c.want {
+				t.Fatalf("dominates(%v, %v) = %v, %v", c.left, c.right, got, err)
+			}
+		}
+	}
+}

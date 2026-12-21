@@ -93,3 +93,23 @@ func TestReturnsRefusalsAsErrors(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestTheObjectPathRefusesAWeightABillingObjectiveCouldSumPastTheCeiling(t *testing.T) {
+	options := config.Default(config.Balanced)
+	divisor := int64(1)
+	options.Objective, options.DimensionalWeightDivisor = "shipping_cost", &divisor
+	options.DimensionalWeightLengthUnit, options.DimensionalWeightWeightUnit = "mm", "lb"
+	quantity := int64(1)
+	side := 2000 * units.TicksPerMM
+	spec := domain.ContainerSpec{ID: "big", Quantity: &quantity, InnerDimensions: domain.MustDimensions(side, side, side)}
+	container, err := domain.NewContainer(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = New(configOf(t, options), nil).Pack([]*domain.Item{cube(t, "cube", 10, 1)}, []*domain.Container{container})
+	refusal, ok := err.(*domain.InvalidRequestError)
+	if !ok || refusal.Reason != "above_maximum" || refusal.Field != "/containers" || refusal.Detail !=
+		"must bill at most 9223372036854775807 weight ticks in all across the containers the items can open" {
+		t.Fatalf("got %#v", err)
+	}
+}

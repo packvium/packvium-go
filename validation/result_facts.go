@@ -50,7 +50,7 @@ func checkEffortBudget(request, result interface{}, issues *[]ResultIssue) {
 	if !isFlag {
 		panic(contractRefusal("algorithm.effort_limit_reached must be a boolean"))
 	}
-	budget := get(get(request, "configuration", newJSONObject()), "effort_budget", nil)
+	budget := get(field(request, "configuration", newJSONObject()), "effort_budget", nil)
 	if budget == nil {
 		if effortLimited {
 			*issues = append(*issues, ResultIssue{"effort_budget_mismatch",

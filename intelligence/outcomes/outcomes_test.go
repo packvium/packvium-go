@@ -2,6 +2,8 @@ package outcomes
 
 import (
 	"errors"
+	"math"
+	"math/big"
 	"reflect"
 	"strings"
 	"testing"
@@ -260,5 +262,158 @@ func TestARecordedFactCannotBeChangedFromOutside(t *testing.T) {
 	}
 	if fields, known := AllowedFields(MeasuredDimensions); !known || !reflect.DeepEqual(fields, []string{"height_mm", "length_mm", "width_mm"}) {
 		t.Fatalf("%v", fields)
+	}
+}
+
+// D-6: identical content is compared after the integer admission commerce and
+// revisions use.
+func missing(quantity interface{}) (OutcomeEvent, error) {
+	return NewOutcomeEvent(OutcomeEventSpec{EventID: "e1", DecisionID: "d1", EventType: ItemMissing,
+		Payload: map[string]interface{}{"item_type": "cube", "quantity": quantity}, RecordedAt: 100})
+}
+
+func mustMissing(t *testing.T, quantity interface{}) OutcomeEvent {
+	t.Helper()
+	event, err := missing(quantity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
+}
+
+func TestAWholeNumberIsOneValueWhateverItsType(t *testing.T) {
+	ledger := NewOutcomeLedger()
+	first, err := ledger.Record(mustMissing(t, 5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, quantity := range []interface{}{int64(5), 5.0} {
+		again, err := ledger.Record(mustMissing(t, quantity))
+		if err != nil || !again.Equal(first) {
+			t.Fatalf("%#v: %v", quantity, err)
+		}
+	}
+	zero := NewOutcomeLedger()
+	if _, err := zero.Record(mustMissing(t, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zero.Record(mustMissing(t, math.Copysign(0, -1))); err != nil {
+		t.Fatalf("negative zero: %v", err)
+	}
+	if _, err := ledger.Record(mustMissing(t, 5.5)); err == nil {
+		t.Fatal("a different number was accepted under the same id")
+	}
+}
+
+// A float past the range is admitted as given. This replaces
+// TestAFloatPastTheExactRangeIsRefused, which pinned the refusal.
+func TestAFloatPastTheExactRangeIsAdmittedAsGiven(t *testing.T) {
+	for _, quantity := range []interface{}{float64(1 << 53), -float64(1 << 53), 1e300, 3628738960000000000.0} {
+		if got := mustMissing(t, quantity).Payload()["quantity"]; got != quantity {
+			t.Fatalf("%#v came back as %#v", quantity, got)
+		}
+	}
+	if got := mustMissing(t, int64(1<<53-1)).Payload()["quantity"]; got != int64(1<<53-1) {
+		t.Fatalf("edge: %#v", got)
+	}
+}
+
+// oneBoxScore is the second component of the score a packer really emits for one box under a
+// billed-weight objective, as the Python, PHP, JavaScript and Rust tests read it from
+// the engine's own answer.
+const oneBoxScore int64 = 3628738960000000000
+
+func chosen(eventID string, score interface{}, supersedes string) (OutcomeEvent, error) {
+	return NewOutcomeEvent(OutcomeEventSpec{EventID: eventID, DecisionID: "d1", EventType: AlternativeChosen,
+		Payload: map[string]interface{}{"objective_score": score}, RecordedAt: 0, Supersedes: supersedes})
+}
+
+func mustChosen(t *testing.T, eventID string, score interface{}) OutcomeEvent {
+	t.Helper()
+	event, err := chosen(eventID, score, "")
+	if err != nil {
+		t.Fatalf("%v: %v", score, err)
+	}
+	return event
+}
+
+// An exact integer past the range is not ambiguous and replays as it was stored.
+func TestAnExactIntegerPastTheRangeKeepsItsValue(t *testing.T) {
+	for _, score := range []int64{1 << 53, -(1 << 53), 1<<53 + 1, -(1 << 53) - 1, oneBoxScore, oneBoxScore + 1, math.MaxInt64, math.MinInt64} {
+		if got := mustChosen(t, "e1", score).Payload()["objective_score"]; got != score {
+			t.Fatalf("%d came back as %#v", score, got)
+		}
+	}
+	beyond := new(big.Int).Lsh(big.NewInt(1), 70)
+	if got := mustChosen(t, "e1", beyond).Payload()["objective_score"]; got.(*big.Int).Cmp(beyond) != 0 {
+		t.Fatalf("2^70 came back as %#v", got)
+	}
+	if got := mustChosen(t, "e1", new(big.Int).SetInt64(oneBoxScore)).Payload()["objective_score"]; got != oneBoxScore {
+		t.Fatalf("one integer has one spelling: %#v", got)
+	}
+}
+
+func TestAnEqualRepeatOfTheScoreIsIdempotentAndANeighbourIsDifferentContent(t *testing.T) {
+	ledger := NewOutcomeLedger()
+	record(t, ledger, mustChosen(t, "e1", oneBoxScore), mustChosen(t, "e1", int(oneBoxScore)))
+	for _, other := range []int64{oneBoxScore + 1, oneBoxScore - 1, -oneBoxScore} {
+		if _, err := ledger.Record(mustChosen(t, "e1", other)); err == nil {
+			t.Fatalf("%d was accepted under the same id", other)
+		}
+	}
+	if got := len(ledger.EventsForDecision("d1")); got != 1 {
+		t.Fatalf("%d events", got)
+	}
+}
+
+func TestAnIntegerAndTheEqualFloatAreOneContentAndANeighbourIsNot(t *testing.T) {
+	pairs := [][2]interface{}{{oneBoxScore, 3628738960000000000.0}, {int64(1) << 60, float64(int64(1) << 60)},
+		{int64(math.MinInt64), -9.223372036854775808e18}, {new(big.Int).Lsh(big.NewInt(1), 70), math.Pow(2, 70)}}
+	for _, pair := range pairs {
+		ledger := NewOutcomeLedger()
+		record(t, ledger, mustChosen(t, "e1", pair[0]), mustChosen(t, "e1", pair[1]))
+		reversed := NewOutcomeLedger()
+		record(t, reversed, mustChosen(t, "e1", pair[1]), mustChosen(t, "e1", pair[0]))
+	}
+	score := NewOutcomeLedger()
+	record(t, score, mustChosen(t, "e1", oneBoxScore))
+	for _, neighbour := range []float64{3628738960000000512.0, 3628738959999999488.0} {
+		if _, err := score.Record(mustChosen(t, "e1", neighbour)); err == nil {
+			t.Fatalf("%v was accepted under the same id", neighbour)
+		}
+	}
+	max := NewOutcomeLedger()
+	record(t, max, mustChosen(t, "e1", int64(math.MaxInt64)))
+	if _, err := max.Record(mustChosen(t, "e1", 9.223372036854775808e18)); err == nil {
+		t.Fatal("2^63 was accepted beside MaxInt64")
+	}
+}
+
+func TestARefusedEventLeavesTheLedgerUnchanged(t *testing.T) {
+	ledger := NewOutcomeLedger()
+	record(t, ledger, mustChosen(t, "e1", oneBoxScore))
+	if _, err := chosen("", oneBoxScore, ""); err == nil {
+		t.Fatal("an event without an id was admitted")
+	}
+	if _, err := ledger.Record(mustChosen(t, "e1", oneBoxScore+1)); err == nil {
+		t.Fatal("a neighbour was recorded under the same id")
+	}
+	orphan, err := chosen("e3", oneBoxScore, "missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Record(orphan); err == nil {
+		t.Fatal("an event superseding an unknown event was recorded")
+	}
+	if got := ids(ledger.EventsForDecision("d1")); !reflect.DeepEqual(got, []string{"e1"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestEventsWithBigScoresReplayInRecordedOrder(t *testing.T) {
+	ledger := NewOutcomeLedger()
+	record(t, ledger, mustChosen(t, "e0", oneBoxScore), mustChosen(t, "e1", int64(5)), mustChosen(t, "e2", int64(1<<53+1)))
+	if got := ids(ledger.EventsForDecision("d1")); !reflect.DeepEqual(got, []string{"e0", "e1", "e2"}) {
+		t.Fatalf("%v", got)
 	}
 }

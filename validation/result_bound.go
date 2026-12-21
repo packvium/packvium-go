@@ -319,7 +319,7 @@ func boundInputs(context *checkContext) (volumes, weights []valueRun, shrinks bo
 // statedBound is the bound in the objective's score order, or nil with the reason none is
 // stated.
 func statedBound(request, status interface{}, context *checkContext) ([]*big.Int, string) {
-	name := get(get(request, "configuration", newJSONObject()), "objective", "default")
+	name := field(field(request, "configuration", newJSONObject()), "objective", "default")
 	hashKey(name)
 	objective, _ := name.(string)
 	order, covered := boundOrders[objective]
@@ -344,7 +344,7 @@ func statedBound(request, status interface{}, context *checkContext) ([]*big.Int
 	}
 	var billed *big.Int
 	if isBilledObjective(objective) {
-		billed = billedTerm(objective, get(request, "configuration", newJSONObject()), context, volumes, weights, shrinks, bound)
+		billed = billedTerm(objective, field(request, "configuration", newJSONObject()), context, volumes, weights, shrinks, bound)
 		if billed == nil {
 			return nil, "no priceable inventory carries a packing that attains the count bound"
 		}

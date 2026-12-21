@@ -31,11 +31,14 @@ const (
 		"before the packer walks the request in the JSON order"
 	negativePosition = "a Point cannot hold a negative coordinate; the measure it is read with refuses " +
 		"it as negative_measure, where the JSON path names the placement"
+	goTagSlice  = "a Go Item and Container hold tag lists as slices of strings, which the decoder refuses to build from anything else"
 	asLetters   = "the decoder reads text as the sequence of its letters, so the objects hold other values"
 	outputUnits = "the output units are arguments of the encoder, not part of the objects packed"
 	requestUnit = "the request's length unit is an argument of each measure, not an object packed"
 	beyondInt64 = "a Go Length and Weight hold their ticks as an int64, so a constructor refuses a " +
 		"value past 2^63 - 1 ticks before the packer reaches the ceiling"
+	wideSeed  = "a PackingConfig holds the seed as an int64, which cannot hold it; its constructor refuses it first"
+	wideCount = "an Item holds its quantity as an int64, which cannot hold it; its constructor refuses it first"
 	typedBool = "a Go Item and PackingConfig hold the flag as a bool, which holds only true or false; " + coerced
 )
 
@@ -45,49 +48,84 @@ var notObjects = map[string]string{
 	"item-hull-vertices-not-list": "an Item's hull vertices are a slice of points; a number is not one",
 	"container-flat-bag-orientation": "a ContainerSpec's BagOrientation defaults to flat, so a flat bag that " +
 		"names it cannot be told apart from one that does not",
-	"obstacle-origin-false":                                 "a Point cannot hold a boolean instead of its coordinates",
-	"obstacle-origin-zero":                                  "a Point cannot hold a number instead of its coordinates",
-	"obstacle-origin-nonempty-list":                         "a Point cannot hold a list instead of its coordinates",
-	"obstacle-origin-empty-string":                          "a Point cannot hold text instead of its coordinates",
-	"obstacle-additional-origin-false":                      "a Point cannot hold a boolean instead of its coordinates",
-	"obstacle-additional-origin-zero":                       "a Point cannot hold a number instead of its coordinates",
-	"obstacle-additional-origin-nonempty-list":              "a Point cannot hold a list instead of its coordinates",
-	"obstacle-additional-origin-empty-string":               "a Point cannot hold text instead of its coordinates",
-	"obstacle-additional-boxes-not-list":                    "an Obstacle holds its additional boxes as a slice",
-	"request-not-object":                                    "a request that is not an object has no objects",
-	"items-missing":                                         "the packer takes the items as an argument",
-	"items-not-list":                                        "the packer takes the items as a slice of *Item",
-	"item-not-object":                                       "an item that is not an object is not an Item",
-	"containers-missing":                                    "the packer takes the containers as an argument",
-	"configuration-not-object":                              "a configuration that is not an object is not a PackingConfig",
-	"effort-not-object":                                     "an effort budget that is not an object is not an EffortBudget",
-	"container-made-to-measure-not-object":                  "a machine that is not an object is not a MadeToMeasure",
-	"container-deformable-boundary-not-object":              "the object holds the bag's kind, not a block",
-	"container-deformable-boundary-kind-missing":            "the object holds the bag's kind, not a block",
-	"item-id-missing":                                       "an Item requires an id",
-	"item-dimensions-missing":                               "an Item requires dimensions",
-	"item-side-missing":                                     "Dimensions requires all three sides",
-	"container-made-to-measure-minimum-missing":             "a MadeToMeasure requires a minimum",
-	"container-made-to-measure-increment-missing":           "a MadeToMeasure requires an increment",
-	"rate-brackets-not-list":                                "a RateTable holds its brackets as a slice",
-	"solver-profile-unknown":                                "SolverProfile has no such value",
-	"configuration-key-unknown-before-bad-value":            "SolverProfile has no such value, and " + unknownKey,
-	"configuration-key-unknown":                             unknownKey,
-	"configuration-key-unknown-null":                        unknownKey,
-	"configuration-key-unknown-escaped":                     unknownKey,
-	"configuration-keys-unknown-first-in-code-point-order":  unknownKey,
-	"effort-key-unknown":                                    unknownKey,
-	"container-deformable-boundary-key-unknown":             unknownKey,
-	"container-made-to-measure-key-unknown":                 unknownKey,
-	"unknown-configuration-key-before-its-values":           unknownKey,
-	"unsupported-before-units":                              "an unsupported field has no object form",
-	"unsupported-before-an-item":                            "an unsupported field has no object form",
-	"container-flat-bag-with-access-directions":             "an empty slice is how an object leaves the field out",
-	"item-id-number":                                        coerced,
-	"item-quantity-text":                                    coerced,
-	"item-accepts-stacking-groups-not-list":                 coerced,
-	"container-access-directions-not-list":                  coerced,
-	"fixed-position-unparsable":                             "a Point holds integer ticks, not text",
+	"obstacle-origin-false":                                "a Point cannot hold a boolean instead of its coordinates",
+	"obstacle-origin-zero":                                 "a Point cannot hold a number instead of its coordinates",
+	"obstacle-origin-nonempty-list":                        "a Point cannot hold a list instead of its coordinates",
+	"obstacle-origin-empty-string":                         "a Point cannot hold text instead of its coordinates",
+	"obstacle-additional-origin-false":                     "a Point cannot hold a boolean instead of its coordinates",
+	"obstacle-additional-origin-zero":                      "a Point cannot hold a number instead of its coordinates",
+	"obstacle-additional-origin-nonempty-list":             "a Point cannot hold a list instead of its coordinates",
+	"obstacle-additional-origin-empty-string":              "a Point cannot hold text instead of its coordinates",
+	"obstacle-additional-boxes-not-list":                   "an Obstacle holds its additional boxes as a slice",
+	"request-not-object":                                   "a request that is not an object has no objects",
+	"items-missing":                                        "the packer takes the items as an argument",
+	"items-not-list":                                       "the packer takes the items as a slice of *Item",
+	"item-not-object":                                      "an item that is not an object is not an Item",
+	"containers-missing":                                   "the packer takes the containers as an argument",
+	"configuration-not-object":                             "a configuration that is not an object is not a PackingConfig",
+	"effort-not-object":                                    "an effort budget that is not an object is not an EffortBudget",
+	"container-made-to-measure-not-object":                 "a machine that is not an object is not a MadeToMeasure",
+	"container-deformable-boundary-not-object":             "the object holds the bag's kind, not a block",
+	"container-deformable-boundary-kind-missing":           "the object holds the bag's kind, not a block",
+	"item-id-missing":                                      "an Item requires an id",
+	"item-dimensions-missing":                              "an Item requires dimensions",
+	"item-side-missing":                                    "Dimensions requires all three sides",
+	"container-made-to-measure-minimum-missing":            "a MadeToMeasure requires a minimum",
+	"container-made-to-measure-increment-missing":          "a MadeToMeasure requires an increment",
+	"rate-brackets-not-list":                               "a RateTable holds its brackets as a slice",
+	"solver-profile-unknown":                               "SolverProfile has no such value",
+	"configuration-key-unknown-before-bad-value":           "SolverProfile has no such value, and " + unknownKey,
+	"configuration-key-unknown":                            unknownKey,
+	"configuration-key-unknown-null":                       unknownKey,
+	"configuration-key-unknown-escaped":                    unknownKey,
+	"configuration-keys-unknown-first-in-code-point-order": unknownKey,
+	"effort-key-unknown":                                   unknownKey,
+	"container-deformable-boundary-key-unknown":            unknownKey,
+	"container-made-to-measure-key-unknown":                unknownKey,
+	"unknown-configuration-key-before-its-values":          unknownKey,
+	"unsupported-before-units":                             "an unsupported field has no object form",
+	"unsupported-before-an-item":                           "an unsupported field has no object form",
+	"container-flat-bag-with-access-directions":            "an empty slice is how an object leaves the field out",
+	"item-id-number":                                       coerced,
+	"item-quantity-text":                                   coerced,
+	"item-accepts-stacking-groups-not-list":                coerced,
+	"container-access-directions-not-list":                 coerced,
+	"configuration.seed=7.5":                               coerced,
+	"configuration.seed=\"7\"":                             coerced,
+	"configuration.seed=true":                              coerced,
+	"configuration.seed=0.5":                               coerced,
+	"configuration.seed=1e-1":                              coerced,
+	"configuration.seed=[]":                                coerced,
+	"configuration.seed={}":                                coerced,
+	"configuration.seed=[7]":                               coerced,
+	"configuration.seed={\"value\":7}":                     coerced,
+	"configuration.seed=\"\"":                              coerced,
+	"configuration.seed=false":                             coerced,
+	"configuration.seed=-(2^63+1)":                         wideSeed,
+	"configuration.seed=-1e22":                             wideSeed,
+	"configuration.seed=123456789012345678901234567890":    wideSeed,
+	"configuration.seed=2^63+1":                            wideSeed,
+	"configuration.seed=2^64+1":                            wideSeed,
+	"configuration.seed=1e300":                             wideSeed,
+	"configuration.seed=-1e300":                            wideSeed,
+	"fixed-position-unparsable":                            "a Point holds integer ticks, not text",
+	"item-tags-not-list":                                   goTagSlice,
+	"item-incompatible-tags-not-list":                      goTagSlice,
+	"item-eligible-container-tags-not-list":                goTagSlice,
+	// F-10: a list field written as an object keyed "0", "1", ...; the decoder builds slices.
+	"item-allowed-rotations-index-keyed-object":             "a JSON object where a slice belongs; the decoder refuses to build one from it",
+	"item-tags-index-keyed-object":                          "a JSON object where a slice belongs; the decoder refuses to build one from it",
+	"container-access-directions-index-keyed-object":        "a JSON object where a slice belongs; the decoder refuses to build one from it",
+	"items-index-keyed-object":                              "a JSON object where a slice belongs; the decoder refuses to build one from it",
+	"container-tags-not-list":                               goTagSlice,
+	"item-tag-lists-before-booleans":                        goTagSlice,
+	"item-hull-vertices-before-tag-lists":                   goTagSlice,
+	"container-tag-limits-before-tags":                      constructorFirst,
+	"fixed-position-whole-number-past-2^53":                 beyondInt64,
+	"fixed-position-whole-number-past-2^63":                 beyondInt64,
+	"fixed-position-1e300":                                  beyondInt64,
+	"fixed-position-negative-past-2^53":                     negativePosition,
+	"fixed-placement-id-beside-a-whole-number-past-2^53":    beyondInt64,
 	"fixed_placements.position.x=\"-1\"":                    negativePosition,
 	"fixed_placements.position.y=\"-1\"":                    negativePosition,
 	"fixed_placements.position.z=\"-1\"":                    negativePosition,
@@ -129,6 +167,10 @@ var notObjects = map[string]string{
 var typedOnly = map[string]string{
 	"item-stacking-group-number":                "a Go Item holds its stacking group as a string; " + coerced,
 	"item-accepts-stacking-groups-entry-number": "a Go Item holds accepted groups as strings; " + coerced,
+	"item-tags-entry-number":                    "a Go Item holds its tags as strings; " + coerced,
+	"item-incompatible-tags-entry-null":         "a Go Item holds its tags as strings; " + coerced,
+	"item-eligible-container-tags-entry-number": "a Go Item holds its tags as strings; " + coerced,
+	"container-tags-entry-number":               "a Go Container holds its tags as strings; " + coerced,
 	"item-booleans-in-schema-order":             typedBool,
 	"configuration-boolean-before-items":        typedBool,
 	"item-boolean-before-empty-rotations":       typedBool,
@@ -148,6 +190,11 @@ func init() {
 		"item-side-vast-mixed-fraction", "item-side-vast-with-a-unit-suffix",
 		"item-side-5000-digits", "item-side-5000-digit-numerator", "item-length-json-number-1e21"} {
 		typedOnly[name] = beyondInt64
+	}
+	typedOnly["item.dimensions.length=2^64+1"] = beyondInt64
+	typedOnly["item.dimensions.length=10^308"] = beyondInt64
+	for _, spelling := range []string{"2^64+1", "-(2^64+1)", "10^308", "-10^308"} {
+		typedOnly["item.quantity="+spelling] = wideCount
 	}
 	differentOnPurpose["item-weight-json-number-beyond-i64"] = "a JSON number past 2^53 - 1 is a rule of the " +
 		"JSON text; an object holds the exact integer"
@@ -197,7 +244,7 @@ var differentOnPurpose = map[string]string{
 // skipped is pinned, so the skip set cannot grow without this line changing too: the
 // reference's 109 but the two units-length cases Go refuses alike on both paths, and the 42
 // typedOnly.
-const skipped = 149
+const skipped = 193
 
 type corpusCase struct {
 	name    string
@@ -208,7 +255,7 @@ func requestErrorCorpus(t *testing.T) []corpusCase {
 	t.Helper()
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.13.0"
+		ref = "v1.14.0"
 	}
 	content, err := exec.Command("git", "show", ref+":"+corpusPath).Output()
 	if err != nil {

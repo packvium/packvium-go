@@ -6,7 +6,7 @@
 // untouched history; it adds no second evaluator and no second store.
 //
 //   - Traceable: every ledger event's id is the decision, the SHA-256 of the revision that
-//     recorded it and the event's sequence, so the evidence behind a recommendation names one
+//     recorded it and the event's admitted integer sequence, so the evidence behind a recommendation names one
 //     hashed, versioned document. The decision is part of the id because ids are global.
 //   - Append-only: recording only calls OutcomeLedger.Record, which never replaces an event,
 //     and neither the plan nor the revision is read back or changed. Re-recording a revision
@@ -17,11 +17,9 @@
 package revisionoutcomes
 
 import (
-	"math/big"
 	"strconv"
 
 	"github.com/packvium/packvium-go/intelligence/outcomes"
-	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/revisions"
 )
 
@@ -51,28 +49,23 @@ var payloads = map[string]func(map[string]interface{}) map[string]interface{}{
 }
 
 // RevisionOutcomeEvents are the ledger events one revision's exceptions become; the root
-// records none. A document that is not a revision is refused with *revisions.Error.
+// records none. The revision is admitted the way revisions.VerifyChain admits it before any id
+// is spelled; a malformed one is refused with *revisions.Error.
 func RevisionOutcomeEvents(revision interface{}, decisionID string, recordedAt int64) ([]outcomes.OutcomeEvent, error) {
-	document, ok := revision.(map[string]interface{})
-	if !ok || document["format"] != revisions.Format {
-		return nil, &revisions.Error{Code: "invalid_revision", Message: "not a " + revisions.Format + " document"}
-	}
-	digest, err := revisions.DocumentDigest(document)
+	admitted, err := revisions.AdmittedEvents(revision)
 	if err != nil {
 		return nil, err
 	}
-	recorded, _ := document["events"].([]interface{})
-	events := make([]outcomes.OutcomeEvent, 0, len(recorded))
-	for _, raw := range recorded {
-		event, _ := raw.(map[string]interface{})
-		kind, _ := event["type"].(string)
-		payload, known := payloads[kind]
-		if !known {
-			return nil, &revisions.Error{Code: "invalid_event", Message: "a revision event has no outcome type"}
-		}
+	digest, err := revisions.DocumentDigest(revision)
+	if err != nil {
+		return nil, err
+	}
+	events := make([]outcomes.OutcomeEvent, 0, len(admitted))
+	for _, entry := range admitted {
+		kind := entry.Event["type"].(string)
 		outcome, err := outcomes.NewOutcomeEvent(outcomes.OutcomeEventSpec{
-			EventID: decisionID + "@" + digest + "#" + sequenceText(event["sequence"]), DecisionID: decisionID,
-			EventType: eventTypes[kind], Payload: payload(event), RecordedAt: recordedAt,
+			EventID: decisionID + "@" + digest + "#" + strconv.FormatInt(entry.Sequence, 10), DecisionID: decisionID,
+			EventType: eventTypes[kind], Payload: payloads[kind](entry.Event), RecordedAt: recordedAt,
 		})
 		if err != nil {
 			return nil, err
@@ -97,17 +90,4 @@ func RecordRevision(ledger *outcomes.OutcomeLedger, revision interface{}, decisi
 		}
 	}
 	return held, nil
-}
-
-// sequenceText is the sequence as the reference formats it into an id.
-func sequenceText(value interface{}) string {
-	switch typed := value.(type) {
-	case int64:
-		return strconv.FormatInt(typed, 10)
-	case *big.Int:
-		return typed.String()
-	case float64:
-		return jsonvalue.FloatRepr(typed)
-	}
-	return ""
 }

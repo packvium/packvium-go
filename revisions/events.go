@@ -301,6 +301,12 @@ type placementIndex struct {
 func withDefaultInstance(placement map[string]interface{}) map[string]interface{} {
 	keyed := copyObject(placement)
 	delete(keyed, "placement_id")
+	// A null instance or position is the default, so it is left out like an absent one.
+	for _, key := range []string{"container_instance", "position"} {
+		if value, present := keyed[key]; present && value == nil {
+			delete(keyed, key)
+		}
+	}
 	if _, present := keyed["container_instance"]; !present {
 		keyed["container_instance"] = int64(1)
 	}

@@ -55,6 +55,16 @@ func checkObjects(cfg *config.PackingConfig, items []*domain.Item, containers []
 	if err := checkTotalMoney(items, containers); err != nil {
 		return err
 	}
+	quantities := make([]int64, len(items))
+	for index, item := range items {
+		quantities[index] = item.Quantity()
+	}
+	if err := admission.TotalItemUnits(quantities); err != nil {
+		return err
+	}
+	if err := checkTotalBilledWeight(cfg, items, containers); err != nil {
+		return err
+	}
 	hulls := map[string]bool{}
 	for _, item := range items {
 		if item.ShapeType() == domain.ConvexHull {
@@ -84,6 +94,7 @@ func configurationIntegers(cfg *config.PackingConfig) []boundedInteger {
 		optional(value(cfg.ContainerPlanBeamWidth()), "container_plan_beam_width", 1),
 		optional(value(cfg.ContainerPlanNodeLimit()), "container_plan_node_limit", 1),
 		optional(cfg.DimensionalWeightDivisor(), "dimensional_weight_divisor", 1),
+		optional(value(cfg.Seed()), "seed", -canonicaljson.MaxExactMagnitude),
 	}
 }
 
@@ -407,6 +418,39 @@ func checkTotalMoney(items []*domain.Item, containers []*domain.Container) error
 		money[index] = containerMoney(container)
 	}
 	return admission.TotalMoney(count, money)
+}
+
+// checkTotalBilledWeight holds the most weight a billing objective could sum to the weight
+// ceiling, as the JSON rules do. O(items + containers log containers).
+func checkTotalBilledWeight(cfg *config.PackingConfig, items []*domain.Item, containers []*domain.Container) error {
+	divisor := cfg.DimensionalWeightDivisor()
+	if !admission.BillsDimensionalWeight(cfg.Objective(), divisor) {
+		return nil
+	}
+	terms := admission.BillingTerms{Divisor: *divisor, LengthUnit: cfg.DimensionalWeightLengthUnit(),
+		WeightUnit: cfg.DimensionalWeightWeightUnit(), MaxContainers: cfg.MaxContainers()}
+	count, weight := new(big.Int), new(big.Int)
+	for _, item := range items {
+		count.Add(count, big.NewInt(item.Quantity()))
+		weight.Add(weight, new(big.Int).Mul(big.NewInt(item.Weight().Ticks()), big.NewInt(item.Quantity())))
+	}
+	billed := make([]admission.ContainerBilled, len(containers))
+	for index, container := range containers {
+		billed[index] = admission.ContainerBilled{Quantity: container.Quantity(),
+			Inner: ticksOf(container.InnerDimensions()), Tare: container.TareWeight().Ticks()}
+		if outer := container.OuterDimensions(); outer != nil {
+			ticks := ticksOf(*outer)
+			billed[index].Outer = &ticks
+		}
+		if limit := container.PalletOverhangLimit(); limit != nil {
+			billed[index].OverhangLength, billed[index].OverhangWidth = limit.Length().Ticks(), limit.Width().Ticks()
+		}
+	}
+	return admission.TotalBilledWeight(count, weight, terms, billed)
+}
+
+func ticksOf(box domain.Dimensions) [3]int64 {
+	return [3]int64{box.Length().Ticks(), box.Width().Ticks(), box.Height().Ticks()}
 }
 
 // containerMoney is a container as the money ceiling reads it: its quantity, the price of its

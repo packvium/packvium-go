@@ -222,19 +222,19 @@ func parseItems(request interface{}, unit string) *orderedMap {
 		spec := &itemSpec{
 			id:                    text(id, "an item id"),
 			dimensions:            dimensionsOf(member(raw, "dimensions"), unit),
-			weight:                toTicks(get(raw, "weight", bi(0)), "g", weightTicks),
-			quantity:              get(raw, "quantity", bi(1)),
+			weight:                toTicks(field(raw, "weight", bi(0)), "g", weightTicks),
+			quantity:              field(raw, "quantity", bi(1)),
 			allowedRotations:      rotations,
 			stackable:             stackable,
 			mustBeOnFloor:         mustBeOnFloor,
 			maxTopLoad:            measured(raw, "max_top_load", "g", weightTicks),
-			minimumSupportRatio:   ratioOf(get(raw, "minimum_support_ratio", bi(0))),
-			tags:                  tagsOf(get(raw, "tags", []interface{}{}), "tags"),
-			eligibleContainerTags: tagsOf(get(raw, "eligible_container_tags", []interface{}{}), "eligible_container_tags"),
+			minimumSupportRatio:   ratioOf(field(raw, "minimum_support_ratio", bi(0))),
+			tags:                  tagsOf(field(raw, "tags", []interface{}{}), "tags"),
+			eligibleContainerTags: tagsOf(field(raw, "eligible_container_tags", []interface{}{}), "eligible_container_tags"),
 			maxStackedItems:       optionalInteger(get(raw, "max_stacked_items", nil), "max_stacked_items"),
 			groundContactRule:     get(raw, "ground_contact_rule", nil),
 			nestingHeight:         measured(raw, "nesting_height", unit, lengthTicks),
-			incompatibleTags:      tagsOf(get(raw, "incompatible_tags", []interface{}{}), "incompatible_tags"),
+			incompatibleTags:      tagsOf(field(raw, "incompatible_tags", []interface{}{}), "incompatible_tags"),
 			stopIndex:             optionalInteger(get(raw, "stop_index", nil), "stop_index"),
 			value:                 get(raw, "value", nil),
 			shapeType:             get(raw, "shape_type", "rigid_cuboid"),
@@ -306,15 +306,15 @@ func parseContainers(request interface{}, unit string) *orderedMap {
 			id:                   member(raw, "id"),
 			inner:                inner,
 			accessDirections:     accessDirectionsOf(raw),
-			costMinor:            integer(get(raw, "cost_minor", bi(0)), "cost_minor"),
+			costMinor:            integer(field(raw, "cost_minor", bi(0)), "cost_minor"),
 			maxPayload:           measured(raw, "max_payload", "g", weightTicks),
 			maxItems:             optionalInteger(get(raw, "max_items", nil), "max_items"),
 			quantity:             optionalInteger(get(raw, "quantity", nil), "quantity"),
 			obstacles:            obstaclesOf(raw, unit),
-			tags:                 tagsOf(get(raw, "tags", []interface{}{}), "tags"),
+			tags:                 tagsOf(field(raw, "tags", []interface{}{}), "tags"),
 			tagLimits:            tagLimitsOf(raw),
-			voidFillReserveRatio: ratioOf(get(raw, "void_fill_reserve_ratio", bi(0))),
-			tareWeight:           toTicks(get(raw, "tare_weight", bi(0)), "g", weightTicks),
+			voidFillReserveRatio: ratioOf(field(raw, "void_fill_reserve_ratio", bi(0))),
+			tareWeight:           toTicks(field(raw, "tare_weight", bi(0)), "g", weightTicks),
 			maxStackDensity:      measured(raw, "max_stack_density", "g", weightTicks),
 			rateTable:            get(raw, "rate_table", nil),
 			flatBag:              boundary != nil,
@@ -394,7 +394,7 @@ func hullOf(raw interface{}, unit string) [][3]*big.Int {
 }
 
 func accessDirectionsOf(raw interface{}) []string {
-	declared := items(get(raw, "access_directions", []interface{}{}), "access_directions")
+	declared := items(field(raw, "access_directions", []interface{}{}), "access_directions")
 	for _, direction := range declared {
 		hashKey(direction)
 	}
@@ -412,9 +412,9 @@ func accessDirectionsOf(raw interface{}) []string {
 
 func obstaclesOf(raw interface{}, unit string) []cuboid {
 	var boxes []cuboid
-	for _, obstacle := range items(get(raw, "obstacles", []interface{}{}), "obstacles") {
+	for _, obstacle := range items(field(raw, "obstacles", []interface{}{}), "obstacles") {
 		components := append([]interface{}{obstacle},
-			items(get(obstacle, "additional_boxes", []interface{}{}), "additional_boxes")...)
+			items(field(obstacle, "additional_boxes", []interface{}{}), "additional_boxes")...)
 		for _, component := range components {
 			origin := get(component, "origin", newJSONObject())
 			sides := dimensionsOf(member(component, "dimensions"), unit)
@@ -428,7 +428,7 @@ func obstaclesOf(raw interface{}, unit string) []cuboid {
 
 // tagLimitsOf is {str(tag): int(limit)}, in tag order as the reference walks them.
 func tagLimitsOf(raw interface{}) []tagLimit {
-	declared, ok := get(raw, "tag_limits", newJSONObject()).(*jsonObject)
+	declared, ok := field(raw, "tag_limits", newJSONObject()).(*jsonObject)
 	if !ok {
 		panic(shapeRefusal("tag_limits must be an object"))
 	}

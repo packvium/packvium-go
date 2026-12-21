@@ -47,7 +47,11 @@ The realistic risks are therefore about untrusted **input**:
   errors rather than producing a wrong packing. Do not ignore those errors. A measure is read
   by one grammar in linear time, and a spelling outside it (an exponent, a digit separator,
   non-ASCII digits, padding other than the six ASCII spaces, a unit of the other kind) is
-  refused, never guessed at.
+  refused, never guessed at. A bare JSON integer is read exactly up to 4,300 digits and past
+  that as plus or minus 10^4300, which is past every bound, so a megabyte-long one is refused
+  by its sign without being converted. A bare number with a fraction or an exponent past what
+  a `float64` holds, such as `1e999`, is an infinity, as Python reads it, and is refused at
+  its field.
 - **Untrusted results.** `validation.ValidateResult` reads any result document, including one
   an engine you do not run produced. It computes with exact integers of any size and its
   pairwise checks are quadratic in the placements of a container, so bound the size of a

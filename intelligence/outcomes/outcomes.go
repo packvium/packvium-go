@@ -24,9 +24,11 @@ package outcomes
 
 import (
 	"fmt"
+	"math/big"
 	"reflect"
 	"sort"
 
+	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/pyrepr"
 )
 
@@ -180,8 +182,27 @@ func NewOutcomeEvent(spec OutcomeEventSpec) (OutcomeEvent, error) {
 		return OutcomeEvent{}, err
 	}
 	frozen := spec
-	frozen.Payload = copyPayload(spec.Payload)
+	frozen.Payload = admittedPayload(spec.Payload)
 	return OutcomeEvent{frozen}, nil
+}
+
+// admittedPayload is a copy of payload with every integral number within plus or minus 2^53 - 1
+// read as the int64 it is, so 5, int64(5) and 5.0 are one value and -0.0 is 0 (D-6, the
+// admission commerce and revisions use). A number past that range is kept as it was given, an
+// integer as an int64 or *big.Int and a float as a float64, and two numbers are one value when
+// their exact values are equal (Equal): nothing is rounded, clamped or refused for its size
+// (the owner's decision of 2026-12-19). O(f).
+func admittedPayload(payload map[string]interface{}) map[string]interface{} {
+	admitted := make(map[string]interface{}, len(payload))
+	for field, value := range payload {
+		if integer, ok := canonicaljson.Integer(value); ok {
+			value = integer
+		} else if exact, ok := canonicaljson.ExactInteger(value); ok {
+			value = exact
+		}
+		admitted[field] = value
+	}
+	return admitted
 }
 
 func copyPayload(payload map[string]interface{}) map[string]interface{} {
@@ -210,8 +231,64 @@ func (e OutcomeEvent) RecordedAt() int64 { return e.spec.RecordedAt }
 // Supersedes is the event this one corrects, or empty.
 func (e OutcomeEvent) Supersedes() string { return e.spec.Supersedes }
 
-// Equal is whether two events carry the same content, payload values compared as Go values.
-func (e OutcomeEvent) Equal(other OutcomeEvent) bool { return reflect.DeepEqual(e.spec, other.spec) }
+// Equal is whether two events carry the same content. Payload numbers are equal when their exact
+// values are, so the integer 2^60 equals the float64 2^60 and math.MaxInt64 does not
+// equal 2^63. Anything else is compared as Go values.
+func (e OutcomeEvent) Equal(other OutcomeEvent) bool {
+	left, right := e.spec, other.spec
+	left.Payload, right.Payload = nil, nil
+	return reflect.DeepEqual(left, right) && sameValue(e.spec.Payload, other.spec.Payload)
+}
+
+func sameValue(left, right interface{}) bool {
+	if a, ok := exactNumber(left); ok {
+		b, isNumber := exactNumber(right)
+		return isNumber && a.Cmp(b) == 0
+	}
+	switch a := left.(type) {
+	case map[string]interface{}:
+		b, ok := right.(map[string]interface{})
+		if !ok || len(a) != len(b) {
+			return false
+		}
+		for key, value := range a {
+			other, present := b[key]
+			if !present || !sameValue(value, other) {
+				return false
+			}
+		}
+		return true
+	case []interface{}:
+		b, ok := right.([]interface{})
+		if !ok || len(a) != len(b) {
+			return false
+		}
+		for index := range a {
+			if !sameValue(a[index], b[index]) {
+				return false
+			}
+		}
+		return true
+	}
+	return reflect.DeepEqual(left, right)
+}
+
+// exactNumber is the exact rational value of an integer or a finite float64, or false for
+// anything else, a NaN and an infinity included.
+func exactNumber(value interface{}) (*big.Rat, bool) {
+	switch typed := value.(type) {
+	case int:
+		return new(big.Rat).SetInt64(int64(typed)), true
+	case int64:
+		return new(big.Rat).SetInt64(typed), true
+	case *big.Int:
+		return new(big.Rat).SetInt(typed), true
+	case float64:
+		rat := new(big.Rat)
+		return rat, rat.SetFloat64(typed) != nil
+	}
+	return nil, false
+}
 
 // OutcomeLedger is an append-only store of events, indexed by decision. The zero value is not
 // usable; NewOutcomeLedger is.

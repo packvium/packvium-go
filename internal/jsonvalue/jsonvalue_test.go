@@ -35,3 +35,19 @@ func TestIndentedMatchesReferenceLayout(t *testing.T) {
 		t.Error("canonical form admitted a float")
 	}
 }
+
+// F-7: a fraction past float64's range is an infinity, as Python's float() reads it, so a rule
+// refuses it at its field instead of the reader failing.
+func TestAFractionPastTheDoubleRangeIsAnInfinity(t *testing.T) {
+	for text, want := range map[string]float64{
+		"1e999": math.Inf(1), "-1e999": math.Inf(-1), "2.5e308": math.Inf(1), "1e-999": 0,
+	} {
+		got, err := DecodeBytes([]byte(text))
+		if err != nil || got != want {
+			t.Errorf("DecodeBytes(%s) = %v, %v; want %v", text, got, err, want)
+		}
+	}
+	if _, err := DecodeBytes([]byte("1.e5")); err == nil {
+		t.Error("DecodeBytes(1.e5) read a malformed number")
+	}
+}

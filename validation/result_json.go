@@ -168,6 +168,15 @@ func get(value interface{}, key string, fallback interface{}) interface{} {
 	return fallback
 }
 
+// field is an optional request field as every engine reads it: absent or null is its
+// default (F-9).
+func field(value interface{}, key string, fallback interface{}) interface{} {
+	if element := get(value, key, nil); element != nil {
+		return element
+	}
+	return fallback
+}
+
 // member is the reference's value[key].
 func member(value interface{}, key string) interface{} {
 	object, ok := value.(*jsonObject)

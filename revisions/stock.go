@@ -86,7 +86,7 @@ func madeToMeasureTypes(containers []interface{}) map[string]map[string]interfac
 
 func placementInstance(entry map[string]interface{}) (int64, bool) {
 	raw, present := entry["container_instance"]
-	if !present {
+	if !present || raw == nil {
 		return 1, true
 	}
 	return canonicaljson.Integer(raw)
