@@ -86,7 +86,11 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 			current = refined
 		}
 		stats := &SearchStats{}
-		slice := startBudget(deadline, budget, stats, weightsLeft[position], weights[position])
+		weight := weights[position]
+		if runsUnsliced(current) {
+			weight = weightsLeft[position]
+		}
+		slice := startBudget(deadline, budget, stats, weightsLeft[position], weight)
 		startConfig := startConfigFor(current.orderName, cfg)
 		outcome := o.acrossContainers(current.solver, current.order, containers, startConfig, stats, slice, preloaded)
 		wallReached, effortReached := limitsReached(outcome.reached, slice.EffortStopped(), slice.RemainingNS())
@@ -129,6 +133,12 @@ func sliceWeights(starts []start) []int64 {
 		}
 	}
 	return weights
+}
+
+// runsUnsliced is whether a start runs on all the time left rather than its share of it. The block solver's lattice is cheap in counted work and is often the whole answer, so it
+// runs on all the time left rather than its share of it, and the starts after it share what it leaves. Under an effort budget every start already gets all that is left. O(1).
+func runsUnsliced(current start) bool {
+	return current.solver.Name() == "homogeneous_blocks"
 }
 
 // suffixSums is, at each index, the sum of the weights from that index on. O(n).

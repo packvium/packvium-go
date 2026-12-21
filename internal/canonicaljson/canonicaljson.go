@@ -373,6 +373,23 @@ func escapedUnit(text []byte, start int) (uint64, bool) {
 	return unit, err == nil
 }
 
+// ExactInteger returns an integer past 2^53 - 1 in its one spelling: an int64 where it fits, so
+// equal integers are equal values, or the *big.Int itself. Anything else answers false.
+func ExactInteger(value interface{}) (interface{}, bool) {
+	switch typed := value.(type) {
+	case int:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	case *big.Int:
+		if typed.IsInt64() {
+			return typed.Int64(), true
+		}
+		return typed, true
+	}
+	return nil, false
+}
+
 // Integer is the integer a decoded JSON value is, judged by value as every engine can judge
 // it. 1.0 is 1, because JavaScript cannot tell them apart once the text is parsed; true, "1"
 // and 1.5 are not integers, and neither is anything past 2^53 - 1, which JavaScript no longer

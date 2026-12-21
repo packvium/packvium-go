@@ -79,3 +79,14 @@ func TestThePlanBeamTriesEveryContainerTypeForEveryPlanItKeeps(t *testing.T) {
 		t.Errorf("a product past int64 saturates: %d", got)
 	}
 }
+
+func TestTheBlockStartRunsOnAllTheTimeLeft(t *testing.T) {
+	// The lattice alone is often the whole answer, and its even share of a 20 s
+	// limit is about a second, which a loaded host does not give it.
+	if !runsUnsliced(start{solver: NewHomogeneousBlockSolver(nil)}) {
+		t.Error("the block start should run on all the time left")
+	}
+	if runsUnsliced(start{solver: NewExtremePointSolver(nil, nil)}) {
+		t.Error("an extreme-point start keeps its share")
+	}
+}

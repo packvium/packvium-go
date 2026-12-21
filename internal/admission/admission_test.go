@@ -39,6 +39,17 @@ func TestEachCeilingAdmitsItselfAndRefusesOneMore(t *testing.T) {
 	}
 }
 
+func TestTheUnitsCeilingAdmitsAMillionAndStopsAtTheFirstQuantityPastIt(t *testing.T) {
+	if err := TotalItemUnits([]int64{999999, 1}); err != nil {
+		t.Errorf("a million units refused: %v", err)
+	}
+	refusal := refusalOf(t, TotalItemUnits([]int64{600000, 400001, math.MaxInt64}))
+	if refusal.Reason != "above_maximum" || refusal.Field != "/items" ||
+		refusal.Detail != "must hold at most 1000000 units in all" {
+		t.Errorf("a million and one units: %+v", refusal)
+	}
+}
+
 func TestABoxIsHeldSideBySideThenByWhatItEncloses(t *testing.T) {
 	if err := Box([3]int64{10_000_000_000, 10_000_000_000, 10_000_000_000}, "/b"); err != nil {
 		t.Errorf("10^30 cubic ticks refused: %v", err)
@@ -93,5 +104,43 @@ func TestTheTopBracketIsTheDearestPriceOrMinimumWithTheSurchargeRoundedUp(t *tes
 		if got := TopBracketLandedMinor(c.prices, c.minimum, c.permille); got.Cmp(big.NewInt(c.want)) != 0 {
 			t.Errorf("%v, minimum %d, %d permille: got %s, want %d", c.prices, c.minimum, c.permille, got, c.want)
 		}
+	}
+}
+
+func TestTheBilledWeightOpensTheDearestContainersFirstOnTheLargestBoxACarrierMeasures(t *testing.T) {
+	const millimetre = int64(16000)
+	terms := BillingTerms{Divisor: 1, LengthUnit: "mm", WeightUnit: "lb"}
+	cube := func(count *int64, sideMM int64) ContainerBilled {
+		side := sideMM * millimetre
+		return ContainerBilled{Quantity: count, Inner: [3]int64{side, side, side}}
+	}
+	one, three := int64(1), int64(3)
+	if err := TotalBilledWeight(big.NewInt(1), new(big.Int), terms, []ContainerBilled{cube(&one, 1000)}); err != nil {
+		t.Errorf("a 1000 mm cube refused: %v", err)
+	}
+	refusal := refusalOf(t, TotalBilledWeight(big.NewInt(1), new(big.Int), terms, []ContainerBilled{cube(&one, 2000)}))
+	if refusal.Reason != "above_maximum" || refusal.Field != "/containers" || refusal.Detail !=
+		"must bill at most 9223372036854775807 weight ticks in all across the containers the items can open" {
+		t.Errorf("a 2000 mm cube: %+v", refusal)
+	}
+	refusalOf(t, TotalBilledWeight(big.NewInt(3), new(big.Int), terms, []ContainerBilled{cube(&three, 1000)}))
+	outer := [3]int64{1400 * millimetre, 1400 * millimetre, 1400 * millimetre}
+	widened := cube(&one, 1000)
+	widened.Outer = &outer
+	refusalOf(t, TotalBilledWeight(big.NewInt(1), new(big.Int), terms, []ContainerBilled{widened}))
+	overhanging := cube(&one, 1000)
+	overhanging.OverhangLength, overhanging.OverhangWidth = 300*millimetre, 300*millimetre
+	refusalOf(t, TotalBilledWeight(big.NewInt(1), new(big.Int), terms, []ContainerBilled{overhanging}))
+}
+
+func TestOnlyABillingObjectiveBesideADivisorBillsDimensionalWeight(t *testing.T) {
+	divisor := int64(1)
+	for objective, want := range map[string]bool{"shipping_cost": true, "lowest_landed_cost": true, "default": false, "": false} {
+		if got := BillsDimensionalWeight(objective, &divisor); got != want {
+			t.Errorf("%q: got %v", objective, got)
+		}
+	}
+	if BillsDimensionalWeight("shipping_cost", nil) {
+		t.Error("a billing objective with no divisor bills nothing")
 	}
 }

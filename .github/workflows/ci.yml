@@ -30,7 +30,8 @@ jobs:
           go-version: ${{ matrix.go }}
       - run: go vet ./...
       # Runs the unit tests and every example in examples/; the conformance-corpus tests need
-      # the shared corpus, which is not in this repository, so they skip and say why.
+      # the shared corpus, which is not in this repository, so they skip and say why. Before
+      # each release the corpus is replayed where it lives, on a pinned Go 1.13 toolchain.
       - run: go test ./...
       - name: CLI smoke test
         shell: bash

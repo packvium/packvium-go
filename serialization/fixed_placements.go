@@ -1,6 +1,7 @@
 package serialization
 
 import (
+	"math/big"
 	"strconv"
 
 	"github.com/packvium/packvium-go/domain"
@@ -85,11 +86,12 @@ func requireFixedShape(raw interface{}, where, field, unit string, hulls map[str
 		if !present {
 			continue
 		}
-		if _, err := parseLength(value, unit); err != nil {
-			if isNegative(err) {
-				return malformed(where+".position."+axis+" cannot be negative", field+"/position/"+axis)
-			}
+		ticks, err := coordinateTicks(value, unit)
+		if err != nil && !isNegative(err) {
 			return malformed(where+".position."+axis+" is a measure", field+"/position/"+axis)
+		}
+		if err != nil || ticks < 0 {
+			return malformed(where+".position."+axis+" cannot be negative", field+"/position/"+axis)
 		}
 	}
 	return requireStatedPlacementID(entry, point, unit, instance, where, field)
@@ -130,11 +132,11 @@ func requireStatedPlacementID(entry, point map[string]interface{}, unit string, 
 		if !present {
 			continue
 		}
-		length, err := parseLength(raw, unit)
-		if err != nil || length.Ticks() > canonicaljson.MaxExactMagnitude {
+		coordinate, err := coordinateTicks(raw, unit)
+		if err != nil || coordinate > canonicaljson.MaxExactMagnitude {
 			return nil
 		}
-		ticks[index] = length.Ticks()
+		ticks[index] = coordinate
 	}
 	position, _ := domain.NewPoint(ticks[0], ticks[1], ticks[2])
 	containerID := entry["container_type"].(string) + "#" + strconv.FormatInt(instance, 10)
@@ -147,9 +149,43 @@ func requireStatedPlacementID(entry, point map[string]interface{}, unit string, 
 	return nil
 }
 
+// beyondExactTicks is where a coordinate past 2^53 - 1 ticks is read. Every container is at
+// most 2^53 - 1 ticks on a side, so admission finds the entry outside its container, as the
+// reference does with its exact integers (docs/ERRORS.md), and no sum of a position and a side
+// overflows.
+const beyondExactTicks = canonicaljson.MaxExactMagnitude + 1
+
+// coordinateTicks is a coordinate's ticks, at most beyondExactTicks. A whole number past
+// 2^53 - 1, or a measure past an int64, is still a length; a negative whole one reads as -1.
+func coordinateTicks(value interface{}, unit string) (int64, error) {
+	if sign := wholeBeyondExact(value); sign != 0 {
+		if sign < 0 {
+			return -1, nil
+		}
+		return beyondExactTicks, nil
+	}
+	length, err := parseLength(value, unit)
+	if err == nil {
+		if length.Ticks() > beyondExactTicks {
+			return beyondExactTicks, nil
+		}
+		return length.Ticks(), nil
+	}
+	if isNegative(err) {
+		return 0, err
+	}
+	exact, exactErr := lengthTicks.Read(value, unit)
+	if exactErr != nil || exact.Cmp(big.NewInt(beyondExactTicks)) <= 0 {
+		return 0, err
+	}
+	return beyondExactTicks, nil
+}
+
+// containerInstance and positionOf read a null instance or position as the default, as for
+// every optional field (docs/ERRORS.md).
 func containerInstance(entry map[string]interface{}) (int64, bool) {
 	value, present := entry["container_instance"]
-	if !present {
+	if !present || value == nil {
 		return 1, true
 	}
 	return canonicaljson.Integer(value)
@@ -157,7 +193,7 @@ func containerInstance(entry map[string]interface{}) (int64, bool) {
 
 func positionOf(entry map[string]interface{}) interface{} {
 	position, present := entry["position"]
-	if !present {
+	if !present || position == nil {
 		return map[string]interface{}{}
 	}
 	return position
@@ -171,11 +207,11 @@ func buildFixedPlacement(entry map[string]interface{}, unit string) (domain.Fixe
 		if !present {
 			continue
 		}
-		length, err := parseLength(value, unit)
+		coordinate, err := coordinateTicks(value, unit)
 		if err != nil {
 			return domain.FixedPlacement{}, err
 		}
-		ticks[index] = length.Ticks()
+		ticks[index] = coordinate
 	}
 	position, err := domain.NewPoint(ticks[0], ticks[1], ticks[2])
 	if err != nil {

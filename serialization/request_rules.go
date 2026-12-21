@@ -65,7 +65,27 @@ func checkRequest(request map[string]interface{}) error {
 	if err := checkTotalWeight(items, containers); err != nil {
 		return err
 	}
-	return checkTotalMoney(items, containers, unit)
+	if err := checkTotalMoney(items, containers, unit); err != nil {
+		return err
+	}
+	if err := checkTotalItemUnits(items); err != nil {
+		return err
+	}
+	return checkTotalBilledWeight(request["configuration"], items, containers, unit)
+}
+
+// checkTotalItemUnits holds the items' quantities in all to the units ceiling
+// (admission.TotalItemUnits). Every quantity has passed its own rule. O(items).
+func checkTotalItemUnits(items []interface{}) error {
+	quantities := make([]int64, len(items))
+	for index, raw := range items {
+		quantity, ok := canonicaljson.Integer(raw.(map[string]interface{})["quantity"])
+		if !ok {
+			quantity = 1
+		}
+		quantities[index] = quantity
+	}
+	return admission.TotalItemUnits(quantities)
 }
 
 func refusal(reason, field, detail string) error {
@@ -312,6 +332,8 @@ var configurationIntegers = []struct {
 	{"time_limit_ms", 1}, {"alternatives", 1}, {"max_containers", 1}, {"exact_item_limit", 1},
 	{"multi_start_orders", 1}, {"max_candidates_per_item", 1}, {"max_candidate_points", 16},
 	{"container_plan_beam_width", 1}, {"container_plan_node_limit", 1}, {"dimensional_weight_divisor", 1},
+	// D-5: a seed is any exact integer, so its floor is the range's own.
+	{"seed", -canonicaljson.MaxExactMagnitude},
 }
 
 var effortLimits = []string{"max_candidates_evaluated", "max_placement_attempts", "max_search_nodes", "max_restarts"}
@@ -496,6 +518,7 @@ func checkItem(raw interface{}, where, unit string) error {
 		{"allowed_rotations", func(value interface{}, field string) error { return allowedRotations(value, field, item) }},
 		{"ground_contact_rule", groundContactRule}, {"shape_type", shapeTypeRule},
 		{"hull_vertices", hullVertexCount},
+		{"tags", tagList}, {"incompatible_tags", tagList}, {"eligible_container_tags", tagList},
 		// The fields the request schema types boolean, in schema order.
 		{"keep_upright", boolean}, {"stackable", boolean}, {"must_be_on_floor", boolean},
 	}); err != nil {
@@ -579,6 +602,20 @@ func stackingGroupName(value interface{}, field string) error {
 	return nil
 }
 
+// tagList is a list of tags, each a string; an empty tag is a tag like any other. O(length).
+func tagList(raw interface{}, where string) error {
+	tags, err := listAt(raw, where)
+	if err != nil {
+		return err
+	}
+	for index, tag := range tags {
+		if _, ok := tag.(string); !ok {
+			return refusal("wrong_type", where+domain.Pointer(strconv.Itoa(index)), "must be a string")
+		}
+	}
+	return nil
+}
+
 func stackingGroupNames(raw interface{}, where string) error {
 	names, err := listAt(raw, where)
 	if err != nil {
@@ -618,6 +655,7 @@ func checkContainer(raw interface{}, where, unit string, currency *string) error
 		{"cost_minor", atLeast(0)}, {"void_fill_reserve_ratio", ratio(&one)},
 		{"access_directions", accessDirectionRule},
 		{"tag_limits", checkTagLimits},
+		{"tags", tagList},
 		{"rate_table", func(value interface{}, field string) error { return checkRateTable(value, field, currency) }},
 		{"obstacles", func(value interface{}, field string) error { return checkObstacles(value, field, unit, room) }},
 		{"deformable_boundary", func(value interface{}, field string) error {
@@ -1080,6 +1118,66 @@ func checkTotalMoney(items, containers []interface{}, unit string) error {
 		money[index] = containerMoney(raw.(map[string]interface{}), unit)
 	}
 	return admission.TotalMoney(count, money)
+}
+
+// checkTotalBilledWeight holds the most weight a billing objective could sum to the weight
+// ceiling (admission.TotalBilledWeight). Every field has passed its own rule. O(items +
+// containers log containers).
+func checkTotalBilledWeight(rawConfiguration interface{}, items, containers []interface{}, unit string) error {
+	configuration, _ := rawConfiguration.(map[string]interface{})
+	objective, _ := configuration["objective"].(string)
+	divisor, hasDivisor := canonicaljson.Integer(configuration["dimensional_weight_divisor"])
+	if !hasDivisor || !admission.BillsDimensionalWeight(objective, &divisor) {
+		return nil
+	}
+	terms := admission.BillingTerms{Divisor: divisor, LengthUnit: unitOrDefault(configuration, "dimensional_weight_length_unit", "in"),
+		WeightUnit: unitOrDefault(configuration, "dimensional_weight_weight_unit", "lb")}
+	if limit, ok := canonicaljson.Integer(configuration["max_containers"]); ok {
+		terms.MaxContainers = &limit
+	}
+	count, weight := new(big.Int), new(big.Int)
+	for _, raw := range items {
+		item := raw.(map[string]interface{})
+		quantity, ok := canonicaljson.Integer(item["quantity"])
+		if !ok {
+			quantity = 1
+		}
+		count.Add(count, big.NewInt(quantity))
+		weight.Add(weight, new(big.Int).Mul(weightOf(item, "weight"), big.NewInt(quantity)))
+	}
+	billed := make([]admission.ContainerBilled, len(containers))
+	for index, raw := range containers {
+		billed[index] = containerBilled(raw.(map[string]interface{}), unit)
+	}
+	return admission.TotalBilledWeight(count, weight, terms, billed)
+}
+
+// unitOrDefault is a unit code a configuration field names; absent or null is the default.
+func unitOrDefault(configuration map[string]interface{}, name, fallback string) string {
+	if code, ok := configuration[name].(string); ok {
+		return code
+	}
+	return fallback
+}
+
+// containerBilled is a container that passed its rules as the billed weight ceiling reads it.
+// O(1).
+func containerBilled(container map[string]interface{}, unit string) admission.ContainerBilled {
+	billed := admission.ContainerBilled{Inner: sideTicks(container["inner_dimensions"], unit)}
+	if quantity, ok := canonicaljson.Integer(container["quantity"]); ok {
+		billed.Quantity = &quantity
+	}
+	if container["outer_dimensions"] != nil {
+		outer := sideTicks(container["outer_dimensions"], unit)
+		billed.Outer = &outer
+	}
+	if limit, ok := container["pallet_overhang_limit"].(map[string]interface{}); ok {
+		length, _ := parseLength(limit["length"], unit)
+		width, _ := parseLength(limit["width"], unit)
+		billed.OverhangLength, billed.OverhangWidth = length.Ticks(), width.Ticks()
+	}
+	billed.Tare = weightOf(container, "tare_weight").Int64()
+	return billed
 }
 
 // containerMoney is a container that passed its rules as the money ceiling reads it: its

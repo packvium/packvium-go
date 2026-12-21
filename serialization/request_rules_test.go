@@ -176,27 +176,36 @@ func TestAnObstacleWithANullIDIsPackedAsTheReferenceDoes(t *testing.T) {
 	}
 }
 
-func TestRefusalsTheRuleTableLeavesToTheModelBuilders(t *testing.T) {
+// TestATagEntryThatIsNotAStringIsWrongType: a tag is a string, refused at its entry (F-2) rather
+// than by the model builders, as it was before.
+func TestATagEntryThatIsNotAStringIsWrongType(t *testing.T) {
 	cases := []struct {
-		name    string
-		edit    func(map[string]interface{})
-		message string
+		name  string
+		edit  func(map[string]interface{})
+		field string
 	}{
-		{"list tag", setItem("tags", []interface{}{[]interface{}{}}), "invalid_request: unhashable type: 'list'"},
-		{"object tag", setItem("tags", []interface{}{map[string]interface{}{}}), "invalid_request: unhashable type: 'dict'"},
+		{"list tag", setItem("tags", []interface{}{[]interface{}{}}), "/items/0/tags/0"},
+		{"object tag", setItem("tags", []interface{}{map[string]interface{}{}}), "/items/0/tags/0"},
 		{"list incompatible tag", setItem("incompatible_tags", []interface{}{[]interface{}{int64(1)}}),
-			"invalid_request: unhashable type: 'list'"},
+			"/items/0/incompatible_tags/0"},
 		{"object container tag", setContainer("tags", []interface{}{map[string]interface{}{"k": int64(1)}}),
-			"invalid_request: unhashable type: 'dict'"},
-		{"list seed", setConfiguration("seed", []interface{}{int64(1)}),
-			"invalid_request: int() argument must be a string, a bytes-like object or a real number, not 'list'"},
-		{"object seed", setConfiguration("seed", map[string]interface{}{"value": "1"}),
-			"invalid_request: int() argument must be a string, a bytes-like object or a real number, not 'dict'"},
+			"/containers/0/tags/0"},
 	}
 	for _, testCase := range cases {
 		refusal := refusalOf(t, testCase.edit)
-		if refusal.Reason != "invalid_value" || refusal.Field != "" || refusal.Error() != testCase.message {
+		if refusal.Reason != "wrong_type" || refusal.Field != testCase.field || refusal.Detail != "must be a string" {
 			t.Errorf("%s: %#v", testCase.name, refusal)
+		}
+	}
+}
+
+// TestASeedThatIsNotAnIntegerIsRefusedAtItsPointer: a seed is an exact integer (D-5),
+// so what Python's int() used to read is refused like any other configuration integer.
+func TestASeedThatIsNotAnIntegerIsRefusedAtItsPointer(t *testing.T) {
+	for _, seed := range []interface{}{true, 1.5, " -1 ", "x", []interface{}{int64(1)}, map[string]interface{}{"value": "1"}} {
+		refusal := refusalOf(t, setConfiguration("seed", seed))
+		if refusal.Reason != "wrong_type" || refusal.Field != "/configuration/seed" || refusal.Detail != "must be an integer" {
+			t.Errorf("%#v: %#v", seed, refusal)
 		}
 	}
 }
@@ -328,5 +337,47 @@ func TestAPalletOverhangCombinationIsAnUnsupportedFeature(t *testing.T) {
 	if _, unsupported := err.(*UnsupportedFeatureError); !unsupported ||
 		!strings.Contains(err.Error(), "container.pallet_overhang_limit+void_fill_reserve_ratio") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func billedInMillimetresAndPounds(sideMM string, quantity int64) func(map[string]interface{}) {
+	return func(request map[string]interface{}) {
+		request["configuration"] = map[string]interface{}{"objective": "shipping_cost", "dimensional_weight_divisor": int64(1),
+			"dimensional_weight_length_unit": "mm", "dimensional_weight_weight_unit": "lb"}
+		firstItem(request)["quantity"] = quantity
+		container := firstContainer(request)
+		container["quantity"] = quantity
+		container["inner_dimensions"] = sidesOf(sideMM, sideMM, sideMM)
+	}
+}
+
+func TestTheBilledWeightCeilingRefusesWhatABillingObjectiveCouldSumPastIt(t *testing.T) {
+	want := "must bill at most 9223372036854775807 weight ticks in all across the containers the items can open"
+	for name, edit := range map[string]func(map[string]interface{}){
+		"one 2000 mm cube":             billedInMillimetresAndPounds("2000", 1),
+		"three 1000 mm cubes together": billedInMillimetresAndPounds("1000", 3),
+	} {
+		refusal := refusalOf(t, edit)
+		if refusal.Reason != "above_maximum" || refusal.Field != "/containers" || refusal.Detail != want {
+			t.Errorf("%s: %+v", name, refusal)
+		}
+	}
+}
+
+func TestTheBilledWeightCeilingAdmitsOneThousandMillimetresAndAnObjectiveThatBillsNothing(t *testing.T) {
+	for name, edit := range map[string]func(map[string]interface{}){
+		"one 1000 mm cube": billedInMillimetresAndPounds("1000", 1),
+		"a 2000 mm cube under the default objective": func(request map[string]interface{}) {
+			billedInMillimetresAndPounds("2000", 1)(request)
+			request["configuration"].(map[string]interface{})["objective"] = "default"
+		},
+	} {
+		request := validRequest()
+		edit(request)
+		if _, err := Pack(request); err != nil {
+			if _, refused := err.(*domain.InvalidRequestError); refused {
+				t.Errorf("%s refused: %v", name, err)
+			}
+		}
 	}
 }

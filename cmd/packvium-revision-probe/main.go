@@ -1,12 +1,15 @@
 // A test harness for cross-engine conformance; not a supported interface.
 //
-// Command packvium-revision-probe answers plan-revision and request-admission cases in batch.
+// Command packvium-revision-probe answers plan-revision, request-admission and request-packing
+// cases in batch.
 //
 // stdin is a JSON list of cases; stdout is one JSON line per case, in order:
 // {"error": code-or-null, "message": text-or-null, "json": text-or-null}. An "admit" case packs
 // a request through the ordinary JSON entry point and answers "admitted", or the refusal with
-// its "reason" and "field" as well. A refusal is an outcome, not a failure,
-// so the probe exits 0 unless it cannot run at all, and then 255.
+// its "reason" and "field" as well. A "pack" case answers the same refusals, and on success the
+// result document as indented JSON text, exactly as the packvium command line writes it.
+// A refusal is an outcome, not a failure, so the probe exits 0 unless it cannot run at all,
+// and then 255.
 //
 // "packvium-revision-probe validate" answers result-validation cases instead: stdin is a JSON
 // list of {"request": text, "result": text}, and each line is {"issues": [{"code", "detail"}]}
@@ -20,6 +23,8 @@ import (
 	"os"
 
 	"github.com/packvium/packvium-go/domain"
+	"github.com/packvium/packvium-go/intelligence/revisionoutcomes"
+	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/revisions"
 	"github.com/packvium/packvium-go/serialization"
@@ -94,8 +99,11 @@ func run(stdin io.Reader, stdout, stderr io.Writer) int {
 
 // answer is one case's outcome, or an error when the case itself cannot be answered.
 func answer(testCase map[string]interface{}) (map[string]interface{}, error) {
-	if testCase["op"] == "admit" {
+	switch testCase["op"] {
+	case "admit":
 		return admit(testCase["request"]), nil
+	case "pack":
+		return pack(testCase["request"]), nil
 	}
 	text, err := revisionAnswer(testCase)
 	if refusal, refused := err.(*revisions.Error); refused {
@@ -127,8 +135,25 @@ func revisionAnswer(testCase map[string]interface{}) (string, error) {
 		return revisions.CanonicalJSON(listed)
 	case "digest":
 		return revisions.DocumentDigest(testCase["document"])
+	case "outcome_events":
+		return outcomeEvents(testCase)
 	}
 	return "", fmt.Errorf("unknown op %v", testCase["op"])
+}
+
+func outcomeEvents(testCase map[string]interface{}) (string, error) {
+	recordedAt, _ := canonicaljson.Integer(testCase["recorded_at"])
+	decisionID, _ := testCase["decision_id"].(string)
+	events, err := revisionoutcomes.RevisionOutcomeEvents(testCase["revision"], decisionID, recordedAt)
+	if err != nil {
+		return "", err
+	}
+	listed := make([]interface{}, len(events))
+	for index, event := range events {
+		listed[index] = map[string]interface{}{"event_id": event.EventID(), "decision_id": event.DecisionID(),
+			"event_type": string(event.EventType()), "payload": event.Payload(), "recorded_at": event.RecordedAt()}
+	}
+	return revisions.CanonicalJSON(listed)
 }
 
 func canonical(document map[string]interface{}, err error) (string, error) {
@@ -139,10 +164,29 @@ func canonical(document map[string]interface{}, err error) (string, error) {
 }
 
 func admit(request interface{}) map[string]interface{} {
-	_, err := serialization.Pack(request)
-	if err == nil {
-		return map[string]interface{}{"error": nil, "message": nil, "json": "admitted"}
+	if _, err := serialization.Pack(request); err != nil {
+		return refusalOutcome(err)
 	}
+	return map[string]interface{}{"error": nil, "message": nil, "json": "admitted"}
+}
+
+// pack answers the document the command line writes for the request: the same Pack call, then
+// the same indentation, without the command line's trailing newline.
+func pack(request interface{}) map[string]interface{} {
+	result, err := serialization.Pack(request)
+	if err != nil {
+		return refusalOutcome(err)
+	}
+	encoded, err := jsonvalue.Indented(result)
+	if err != nil {
+		return refusalOutcome(err)
+	}
+	return map[string]interface{}{"error": nil, "message": nil, "json": encoded}
+}
+
+// refusalOutcome maps a packing error to the probe's refusal shape, with reason and field when
+// the refusal carries them.
+func refusalOutcome(err error) map[string]interface{} {
 	if refusal, refused := err.(*domain.InvalidRequestError); refused {
 		return map[string]interface{}{"error": refusal.Code, "message": refusal.Error(), "json": nil,
 			"reason": refusal.Reason, "field": refusal.Field}

@@ -143,6 +143,34 @@ func newDocument(number int64, parent interface{}, approved interface{}, events 
 	}
 }
 
+// AdmittedEvent is one revision event after admission, with its admitted integer sequence.
+type AdmittedEvent struct {
+	Sequence int64
+	Event    map[string]interface{}
+}
+
+// AdmittedEvents are a revision's events after the same admission VerifyChain applies, so a
+// caller spells an event's id from the admitted integer, never from the raw JSON value. It is
+// for package revisionoutcomes; the reference keeps it out of its public surface. O(E + n) for
+// E events and a revision of size n.
+func AdmittedEvents(document interface{}) ([]AdmittedEvent, error) {
+	revision, err := requireRevision(document)
+	if err != nil {
+		return nil, err
+	}
+	hulls := hullTypes(revision["request"])
+	recorded := revision["events"].([]interface{})
+	admitted := make([]AdmittedEvent, 0, len(recorded))
+	for _, raw := range recorded {
+		event, err := requireShape(raw, hulls)
+		if err != nil {
+			return nil, err
+		}
+		admitted = append(admitted, AdmittedEvent{Sequence: eventSequence(event), Event: event})
+	}
+	return admitted, nil
+}
+
 func requireRevision(value interface{}) (map[string]interface{}, error) {
 	document, ok := value.(map[string]interface{})
 	if !ok || document["format"] != Format {

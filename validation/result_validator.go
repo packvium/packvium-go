@@ -79,10 +79,10 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 		}
 	}
 	unit := requestLengthUnit(request)
-	configuration := get(request, "configuration", newJSONObject())
+	configuration := field(request, "configuration", newJSONObject())
 	coordinatesRequired := flag(configuration, "require_placement_coordinates", true, "configuration")
-	clearance := toTicks(get(configuration, "clearance", bi(0)), unit, lengthTicks)
-	globalSupport := ratioOf(get(configuration, "minimum_support_ratio", bi(0)))
+	clearance := toTicks(field(configuration, "clearance", bi(0)), unit, lengthTicks)
+	globalSupport := ratioOf(field(configuration, "minimum_support_ratio", bi(0)))
 	context := &checkContext{items: parseItems(request, unit), containers: parseContainers(request, unit),
 		clearance: clearance}
 	var issues []ResultIssue
@@ -92,7 +92,8 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 	checkAlgorithmMetrics(validated, &issues)
 	checkEffortBudget(request, validated, &issues)
 	checkResultFacts(validated, &issues)
-	context.rules = containerTagRules(request)
+	context.policyRules = resolvePolicyRules(request)
+	context.rules = containerTagRules(context.policyRules)
 	checkAccounting(validated, context, &issues)
 	checkInfeasibleProof(validated, &issues)
 	fabricated := checkContainers(validated, result, context, globalSupport, &issues)
@@ -111,10 +112,11 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 
 // checkContext is the parts of the request every per-item check reads.
 type checkContext struct {
-	items      *orderedMap // id -> *itemSpec
-	containers *orderedMap // id -> *containerSpec
-	clearance  *big.Int
-	rules      []interface{}
+	items       *orderedMap // id -> *itemSpec
+	containers  *orderedMap // id -> *containerSpec
+	clearance   *big.Int
+	rules       []interface{}
+	policyRules []interface{}
 }
 
 func (c *checkContext) item(id interface{}) *itemSpec {
@@ -167,6 +169,7 @@ func checkContainers(validated, reported interface{}, context *checkContext, glo
 			fabricated.set(member(packed, "id"), spec)
 		}
 		checkContainer(packed, spec, context, globalSupport, issues)
+		checkPolicyRules(packed, spec, context, issues)
 		checkAchievedExtent(packed, spec, context.clearance, issues)
 	}
 	return fabricated

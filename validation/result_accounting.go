@@ -40,61 +40,6 @@ func checkStructure(result interface{}, issues *[]ResultIssue) {
 	}
 }
 
-// containerTagRules are the participating require_container_tag rules, resolved from the
-// request alone: a second resolution, so a bug shared with an engine cannot hide behind
-// agreement with it.
-func containerTagRules(request interface{}) []interface{} {
-	policy := get(request, "policy", nil)
-	if !isDict(policy) {
-		return nil
-	}
-	declared, ok := get(policy, "rules", nil).([]interface{})
-	if !ok || len(declared) == 0 {
-		return nil
-	}
-	asOf := intInstance(get(policy, "as_of", nil))
-	if asOf == nil {
-		return nil
-	}
-	shipment := get(policy, "shipment", nil)
-	if !truthy(shipment) {
-		shipment = newJSONObject()
-	}
-	latest := newOrderedMap()
-	for _, rule := range declared {
-		if !isDict(rule) || !has(rule, "require_container_tag") || !ruleApplies(rule, shipment) {
-			continue
-		}
-		if compare(get(rule, "effective_at", bi(0)), asOf) > 0 {
-			continue
-		}
-		id := get(rule, "id", nil)
-		current, present := latest.get(id)
-		if !present || compare([]interface{}{get(rule, "effective_at", bi(0)), get(rule, "version", bi(0))},
-			[]interface{}{get(current, "effective_at", bi(0)), get(current, "version", bi(0))}) > 0 {
-			latest.set(id, rule)
-		}
-	}
-	return latest.values
-}
-
-func ruleApplies(rule, shipment interface{}) bool {
-	appliesTo := get(rule, "applies_to", nil)
-	if !truthy(appliesTo) {
-		return true
-	}
-	facts, ok := appliesTo.(*jsonObject)
-	if !ok {
-		panic(shapeRefusal("applies_to must be an object"))
-	}
-	for _, fact := range facts.keys {
-		if !equals(get(shipment, fact, nil), facts.values[fact]) {
-			return false
-		}
-	}
-	return true
-}
-
 func checkAccounting(result interface{}, context *checkContext, issues *[]ResultIssue) {
 	seen := newOrderedMap()
 	perType := newOrderedMap()

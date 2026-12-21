@@ -186,8 +186,8 @@ func bracketOffers(spec *containerSpec, floor *big.Int, volumes, weights []value
 	if table := spec.rateTable; truthy(table) {
 		brackets = items(member(table, "weight_brackets_g"), "weight_brackets_g")
 		prices = items(member(table, "prices_minor"), "prices_minor")
-		minimum = pyInt(get(table, "minimum_charge_minor", bi(0)), "minimum_charge_minor")
-		permille = pyInt(get(table, "fuel_surcharge_permille", bi(0)), "fuel_surcharge_permille")
+		minimum = pyInt(field(table, "minimum_charge_minor", bi(0)), "minimum_charge_minor")
+		permille = pyInt(field(table, "fuel_surcharge_permille", bi(0)), "fuel_surcharge_permille")
 	}
 	var charges []*big.Int
 	for index := 0; index < len(brackets) && index < len(prices); index++ {

@@ -143,9 +143,15 @@ func TestEverySolverPacksAroundFixedItems(t *testing.T) {
 }
 
 func TestARequestWithoutFixedPlacementsAnswersAsBefore(t *testing.T) {
-	absent := fixedRequest(nil, nil, nil, nil)
+	// Two searches stopped by the default clock limit may stop at different candidates; an
+	// effort budget stops both at the same one, with a minute of clock as a fuse.
+	effortBound := func() map[string]interface{} {
+		return map[string]interface{}{"time_limit_ms": 60000,
+			"effort_budget": map[string]interface{}{"max_candidates_evaluated": 100000}}
+	}
+	absent := fixedRequest(nil, nil, nil, effortBound())
 	delete(absent, "fixed_placements")
-	empty := fixedRequest(nil, nil, []interface{}{}, nil)
+	empty := fixedRequest(nil, nil, []interface{}{}, effortBound())
 	if !reflect.DeepEqual(withoutDurations(pack(t, absent)), withoutDurations(pack(t, empty))) {
 		t.Error("an empty fixed_placements changed the answer")
 	}
@@ -336,6 +342,38 @@ func TestNullFixedPlacementsAndAnIntegralFloatInstanceAreAccepted(t *testing.T) 
 		request["fixed_placements"] = placements
 		if _, err := Pack(request); err != nil {
 			t.Errorf("%v: %v", placements, err)
+		}
+	}
+}
+
+// F-11: null in an optional field is its default (docs/ERRORS.md), here instance 1 and the origin.
+func TestANullInstanceOrPositionIsTheDefault(t *testing.T) {
+	placement := func(nulls ...string) []interface{} {
+		entry := map[string]interface{}{"item_type": "cube", "container_type": "box", "orientation": "LWH"}
+		for _, key := range nulls {
+			entry[key] = nil
+		}
+		return []interface{}{entry}
+	}
+	absentRequest := fixedRequest(nil, nil, nil, nil)
+	absentRequest["fixed_placements"] = placement()
+	absent, err := Pack(roundTrip(t, absentRequest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fixedRows(t, absent)
+	if len(want) != 1 {
+		t.Fatalf("absent: %v", want)
+	}
+	for _, nulls := range [][]string{{"container_instance"}, {"position"}, {"container_instance", "position"}} {
+		request := fixedRequest(nil, nil, nil, nil)
+		request["fixed_placements"] = placement(nulls...)
+		result, err := Pack(roundTrip(t, request))
+		if err != nil {
+			t.Fatalf("%v: %v", nulls, err)
+		}
+		if got := fixedRows(t, result); !reflect.DeepEqual(got, want) {
+			t.Errorf("%v: %v, want %v", nulls, got, want)
 		}
 	}
 }

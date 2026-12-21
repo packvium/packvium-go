@@ -58,7 +58,8 @@ func (e *NonFiniteMetricError) Error() string { return e.message }
 // Unwrap makes the error match *ParetoReportError, its base in the reference.
 func (e *NonFiniteMetricError) Unwrap() error { return &ParetoReportError{e.message} }
 
-// refuseNaN guards one candidate's metrics in O(axes). where names the candidate, because an
+// refuseNaN guards one candidate's metrics against NaN in O(axes); every finite metric is
+// admitted whatever its magnitude and compared as the float64 it is. where names the candidate, because an
 // evaluator producing NaN is a bug upstream and a message that does not point at it only
 // moves the search. Axes are visited in sorted order, so the axis named is the same on every
 // run.

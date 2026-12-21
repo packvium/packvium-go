@@ -16,10 +16,10 @@ type billing struct {
 // checkObjective holds the reported score to the recomputed one, and returns the reported score.
 func checkObjective(request, result interface{}, context *checkContext, fabricated *orderedMap,
 	issues *[]ResultIssue) []*big.Int {
-	configuration := get(request, "configuration", newJSONObject())
-	selected := get(configuration, "objective", "default")
+	configuration := field(request, "configuration", newJSONObject())
+	selected := field(configuration, "objective", "default")
 	reportedName := get(result, "objective", nil)
-	if (has(configuration, "objective") || reportedName != nil) && !equals(reportedName, selected) {
+	if (get(configuration, "objective", nil) != nil || reportedName != nil) && !equals(reportedName, selected) {
 		*issues = append(*issues, ResultIssue{"objective_mismatch",
 			"reported " + pyRepr(reportedName) + ", requested " + pyRepr(selected)})
 	}
@@ -164,8 +164,8 @@ func landedCharge(spec *containerSpec, billedTicks *big.Int) *big.Int {
 			break
 		}
 		if grams.Cmp(bound) <= 0 {
-			base := maxInt(prices[index], pyInt(get(table, "minimum_charge_minor", bi(0)), "minimum_charge_minor"))
-			permille := pyInt(get(table, "fuel_surcharge_permille", bi(0)), "fuel_surcharge_permille")
+			base := maxInt(prices[index], pyInt(field(table, "minimum_charge_minor", bi(0)), "minimum_charge_minor"))
+			permille := pyInt(field(table, "fuel_surcharge_permille", bi(0)), "fuel_surcharge_permille")
 			return add(base, ceilDiv(mul(base, permille), bi(1000)))
 		}
 	}
@@ -177,7 +177,7 @@ func landedCharge(spec *containerSpec, billedTicks *big.Int) *big.Int {
 }
 
 func checkSolverSelection(request, result interface{}, issues *[]ResultIssue) {
-	selected := get(get(request, "configuration", newJSONObject()), "solvers", []interface{}{})
+	selected := get(field(request, "configuration", newJSONObject()), "solvers", []interface{}{})
 	if !truthy(selected) {
 		return
 	}
@@ -232,7 +232,7 @@ func checkGroups(request, result interface{}, issues *[]ResultIssue) {
 			if !present {
 				total = bi(0)
 			}
-			expected.set(group, add(total.(*big.Int), integer(get(raw, "quantity", bi(1)), "quantity")))
+			expected.set(group, add(total.(*big.Int), integer(field(raw, "quantity", bi(1)), "quantity")))
 		}
 	}
 	names := append([]interface{}(nil), located.keys...)
@@ -264,9 +264,9 @@ func checkGroups(request, result interface{}, issues *[]ResultIssue) {
 // nothing else claims to be.
 func checkFixedPlacements(request, result interface{}, unit string, issues *[]ResultIssue) {
 	requested := newOrderedMap()
-	for _, entry := range items(get(request, "fixed_placements", []interface{}{}), "fixed_placements") {
-		containerID := pyStr(member(entry, "container_type")) + "#" + pyStr(get(entry, "container_instance", bi(1)))
-		position := get(entry, "position", newJSONObject())
+	for _, entry := range items(field(request, "fixed_placements", []interface{}{}), "fixed_placements") {
+		containerID := pyStr(member(entry, "container_type")) + "#" + pyStr(field(entry, "container_instance", bi(1)))
+		position := field(entry, "position", newJSONObject())
 		key := []interface{}{containerID, member(entry, "item_type")}
 		for _, axis := range []string{"x", "y", "z"} {
 			key = append(key, toTicks(get(position, axis, bi(0)), unit, lengthTicks))
