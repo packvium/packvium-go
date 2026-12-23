@@ -667,7 +667,49 @@ func checkContainer(raw interface{}, where, unit string, currency *string) error
 		{"pallet_overhang_limit", func(value interface{}, field string) error {
 			return checkPalletOverhangLimit(value, field, unit, room)
 		}},
+		// Last of the container fields, so an existing error always wins.
+		{"axles", func(value interface{}, field string) error {
+			return checkAxles(value, field, unit, room[0].Int64())
+		}},
 	})
+}
+
+// checkAxles checks the front and the rear axle, in that order, on the container's own length. O(1).
+func checkAxles(raw interface{}, field, unit string, length int64) error {
+	axles, err := listAt(raw, field)
+	if err != nil {
+		return err
+	}
+	if len(axles) != 2 {
+		return refusal("invalid_value", field, "must list exactly the front and the rear axle")
+	}
+	var positions [2]int64
+	for index, entry := range axles {
+		at := field + domain.Pointer(strconv.Itoa(index))
+		axle, err := objectAt(entry, at)
+		if err != nil {
+			return err
+		}
+		position, err := required(axle, "position", at)
+		if err != nil {
+			return err
+		}
+		ticks, err := measureTicks(lengthMeasure, position, at+domain.Pointer("position"), unit)
+		if err != nil {
+			return err
+		}
+		positions[index] = ticks.Int64()
+		if err := optional(axle, "max_load", at, measure(weightMeasure, weightUnit)); err != nil {
+			return err
+		}
+	}
+	if positions[0] >= positions[1] {
+		return refusal("invalid_value", field, "must place the front axle nearer the origin than the rear axle")
+	}
+	if positions[1] > length {
+		return refusal("invalid_value", field, "must lie within inner_dimensions length")
+	}
+	return nil
 }
 
 // palletOverhangFields are the two axes pallet_overhang_limit requires, in checking order.

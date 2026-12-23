@@ -99,6 +99,7 @@ func validateDocuments(request, result interface{}) []ResultIssue {
 	fabricated := checkContainers(validated, result, context, globalSupport, &issues)
 	checkContainerCounts(validated, configuration, context, &issues)
 	checkFixedPlacements(request, validated, unit, &issues)
+	checkContainerIDs(validated, &issues)
 	checkPlacementIDs(result, &issues)
 	checkGroups(request, validated, &issues)
 	checkSolverSelection(request, validated, &issues)
@@ -167,12 +168,34 @@ func checkContainers(validated, reported interface{}, context *checkContext, glo
 		spec = checkMadeToMeasure(packed, has(originals[index], "lattice_summary"), spec, context, issues)
 		if spec.madeToMeasure != nil {
 			fabricated.set(member(packed, "id"), spec)
+		} else {
+			checkGrossWeight(packed, spec, context, issues)
 		}
 		checkContainer(packed, spec, context, globalSupport, issues)
 		checkPolicyRules(packed, spec, context, issues)
 		checkAchievedExtent(packed, spec, context.clearance, issues)
 	}
 	return fabricated
+}
+
+// checkGrossWeight: a reported gross_weight is the container's tare plus what it holds. The
+// billed weight of the shipping objectives is read from it, so a wrong one would carry a wrong
+// score. O(placements).
+func checkGrossWeight(packed interface{}, spec *containerSpec, context *checkContext, issues *[]ResultIssue) {
+	reported := get(packed, "gross_weight", nil)
+	if reported == nil {
+		return
+	}
+	computed := new(big.Int).Set(spec.tareWeight)
+	for _, placement := range items(member(packed, "placements"), "placements") {
+		if value, known := context.items.get(member(placement, "item_type")); known {
+			computed.Add(computed, value.(*itemSpec).weight)
+		}
+	}
+	if ticks := get(reported, "ticks", nil); !equalsInt(ticks, computed) {
+		*issues = append(*issues, ResultIssue{"gross_weight_mismatch",
+			pyStr(member(packed, "id")) + ": reported " + pyStr(ticks) + ", computed " + computed.String()})
+	}
 }
 
 func checkContainerCounts(validated, configuration interface{}, context *checkContext, issues *[]ResultIssue) {
@@ -192,7 +215,7 @@ func checkContainerCounts(validated, configuration interface{}, context *checkCo
 				pyStr(containerType) + ": used " + bi(count).String() + ", available " + quantity.String()})
 		}
 	}
-	limit := optionalInteger(get(configuration, "max_containers", nil), "max_containers")
+	limit := bigOrNil(wholeField(configuration, "max_containers", nil, "configuration"))
 	if limit != nil && bi(int64(len(opened))).Cmp(limit) > 0 {
 		*issues = append(*issues, ResultIssue{"max_containers_exceeded",
 			bi(int64(len(opened))).String() + " containers opened, limit " + limit.String()})

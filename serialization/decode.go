@@ -12,6 +12,7 @@ import (
 	"github.com/packvium/packvium-go/config"
 	"github.com/packvium/packvium-go/domain"
 	"github.com/packvium/packvium-go/hull"
+	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/pointshape"
 	objectrefusal "github.com/packvium/packvium-go/internal/refusal"
 	policyModule "github.com/packvium/packvium-go/policy"
@@ -874,17 +875,22 @@ func catalogVersionsUsed(fields object) ([]interface{}, error) {
 			return nil, fmt.Errorf("catalog_versions_used contains ambiguous duplicate '%s'", id)
 		}
 		seen[id] = true
+		copied := make(map[string]interface{}, len(reference))
+		for key, element := range reference {
+			copied[key] = element
+		}
 		for _, field := range []struct {
 			name    string
 			minimum int64
 		}{{"version", 1}, {"effective_at", 0}, {"resolved_at", 0}} {
-			if !integerAtLeast(reference[field.name], field.minimum) {
+			number := admittedInteger(reference[field.name])
+			if number == nil || number.Cmp(big.NewInt(field.minimum)) < 0 {
 				return nil, fmt.Errorf("catalog_versions_used[%d].%s must be >= %d", index, field.name, field.minimum)
 			}
-		}
-		copied := make(map[string]interface{}, len(reference))
-		for key, element := range reference {
-			copied[key] = element
+			if !number.IsInt64() {
+				return nil, fmt.Errorf("catalog_versions_used[%d].%s must be <= %d", index, field.name, int64(math.MaxInt64))
+			}
+			copied[field.name] = number.Int64()
 		}
 		references = append(references, copied)
 	}
@@ -903,14 +909,20 @@ func hasExactlyKeys(object map[string]interface{}, keys []string) bool {
 	return true
 }
 
-func integerAtLeast(value interface{}, minimum int64) bool {
+// admittedInteger is a catalog number as admission reads it: an integer, or a whole float that
+// JavaScript holds exactly; nil for anything else.
+func admittedInteger(value interface{}) *big.Int {
 	switch typed := value.(type) {
 	case int64:
-		return typed >= minimum
+		return big.NewInt(typed)
 	case *big.Int:
-		return typed.Sign() > 0
+		return typed
+	case float64:
+		if number, ok := canonicaljson.Integer(typed); ok {
+			return big.NewInt(number)
+		}
 	}
-	return false
+	return nil
 }
 
 // gussetDepth is a boundary's gusset depth, nil where it is absent or null.

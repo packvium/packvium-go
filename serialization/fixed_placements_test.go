@@ -1,6 +1,7 @@
 package serialization
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -440,4 +441,183 @@ func issueCodes(report validation.ValidationReport) map[string]bool {
 		codes[issue.Code] = true
 	}
 	return codes
+}
+
+// answerIssues packs the request, edits the answer, and judges it: one "code|detail" per issue.
+func answerIssues(t *testing.T, request string, edit func(map[string]interface{})) []string {
+	t.Helper()
+	decoded, err := jsonvalue.DecodeBytes([]byte(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packed, err := Pack(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := jsonvalue.Indented(packed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		result, err := jsonvalue.DecodeBytes([]byte(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(result.(map[string]interface{}))
+		if encoded, err = jsonvalue.Indented(result.(map[string]interface{})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	issues, err := validation.ValidateResult([]byte(request), []byte(encoded))
+	if err != nil {
+		return []string{"refused|" + err.Error()}
+	}
+	found := make([]string, len(issues))
+	for index, issue := range issues {
+		found[index] = issue.Code + "|" + issue.Detail
+	}
+	return found
+}
+
+func entryOf(result map[string]interface{}, key string, index int) map[string]interface{} {
+	return result[key].([]interface{})[index].(map[string]interface{})
+}
+
+const twoCubesRequest = `{"configuration":{"time_limit_ms":60000},` +
+	`"items":[{"id":"cube","quantity":2,"weight":"1000 g","dimensions":{"length":"100","width":"100","height":"100"}}],` +
+	`"containers":[{"id":"box","tare_weight":"300 g","inner_dimensions":{"length":"100","width":"100","height":"100"}}]}`
+
+// The item fits bare in a rotation it may not take, and in none once the clearance is around it.
+func TestAnItemTooLargeOnlyWithItsClearanceIsNotBlamedOnItsRotations(t *testing.T) {
+	request := `{"units":{"length":"mm"},"configuration":{"time_limit_ms":60000,"clearance":"25.4"},` +
+		`"items":[{"id":"i0","allowed_rotations":["WHL"],"dimensions":{"length":"330.2","width":"203.2","height":"177.8"}}],` +
+		`"containers":[{"id":"box0","inner_dimensions":{"length":"228.6","width":"355.6","height":"304.8"}}]}`
+	var reason interface{}
+	issues := answerIssues(t, request, func(result map[string]interface{}) {
+		reason = entryOf(result, "unpacked_items", 0)["reason"]
+	})
+	if reason != "no_compatible_container_dimensions" || len(issues) != 0 {
+		t.Fatalf("reason %v, issues %v", reason, issues)
+	}
+}
+
+// Turned on its side an item is no taller than its nesting height, or less than twice as short,
+// so nothing can sink into it there and a lattice column is a plain stack.
+func TestAnItemTurnedShorterThanItsNestingHeightStacksPlainly(t *testing.T) {
+	for _, c := range []struct{ item, nesting, box string }{
+		{`"length":"25","width":"100","height":"100"`, "50", `"length":"100","width":"100","height":"200"`},
+		{`"length":"30","width":"10","height":"20"`, "15", `"length":"40","width":"30","height":"40"`},
+		{`"length":"279.4","width":"76.2","height":"228.6"`, "152.4", `"length":"508","width":"558.8","height":"381"`},
+	} {
+		request := `{"configuration":{"time_limit_ms":60000},` +
+			`"items":[{"id":"a","quantity":2,"nesting_height":"` + c.nesting + `","dimensions":{` + c.item + `}}],` +
+			`"containers":[{"id":"box","inner_dimensions":{` + c.box + `}}]}`
+		if issues := answerIssues(t, request, nil); len(issues) != 0 {
+			t.Errorf("%s: %v", c.item, issues)
+		}
+	}
+}
+
+func TestAReportedGrossWeightIsTheTarePlusThePayload(t *testing.T) {
+	gross := func(value interface{}) []string {
+		return answerIssues(t, twoCubesRequest, func(result map[string]interface{}) {
+			entryOf(result, "containers", 0)["gross_weight"] = value
+		})
+	}
+	if issues := gross(nil); len(issues) != 0 {
+		t.Errorf("unreported: %v", issues)
+	}
+	for _, c := range []struct {
+		value interface{}
+		want  string
+	}{
+		{map[string]interface{}{"ticks": 1}, "gross_weight_mismatch|box#1: reported 1, computed 10400000000"},
+		{map[string]interface{}{}, "gross_weight_mismatch|box#1: reported None, computed 10400000000"},
+	} {
+		if issues := gross(c.value); len(issues) != 1 || issues[0] != c.want {
+			t.Errorf("got %v, want %s", issues, c.want)
+		}
+	}
+	for _, wrongType := range []interface{}{"x", 1, []interface{}{}} {
+		if issues := gross(wrongType); len(issues) != 1 || !strings.HasPrefix(issues[0], "refused|") {
+			t.Errorf("%v: %v", wrongType, issues)
+		}
+	}
+}
+
+func TestTwoContainersSharingAnIDAreReportedOncePerRepeat(t *testing.T) {
+	issues := answerIssues(t, twoCubesRequest, func(result map[string]interface{}) {
+		entryOf(result, "containers", 1)["id"] = "box#1"
+	})
+	if len(issues) != 2 || issues[0] != "duplicate_container_id|box#1" ||
+		!strings.HasPrefix(issues[1], "placement_id_mismatch|") {
+		t.Fatalf("got %v", issues)
+	}
+}
+
+func TestAContainerWithoutAnIDIsJudgedByItsPlacementIDs(t *testing.T) {
+	issues := answerIssues(t, twoCubesRequest, func(result map[string]interface{}) {
+		delete(entryOf(result, "containers", 0), "id")
+	})
+	if len(issues) != 1 || !strings.HasPrefix(issues[0], "placement_id_mismatch|cube#1 in : ") {
+		t.Fatalf("got %v", issues)
+	}
+}
+
+func TestAPolicyCitationNamesTheWholeRuleAndVersion(t *testing.T) {
+	request := `{"configuration":{"time_limit_ms":60000},` +
+		`"items":[{"id":"vaccine","tags":["cold"],"dimensions":{"length":"10","width":"10","height":"10"}}],` +
+		`"containers":[{"id":"box","inner_dimensions":{"length":"10","width":"10","height":"10"}}],` +
+		`"policy":{"as_of":10,"rules":[{"id":"cold","version":1,"effective_at":0,"priority":1,` +
+		`"require_container_tag":{"item_tag":"cold","container_tag":"fridge"}}]}}`
+	cited := func(detail string) []string {
+		return answerIssues(t, request, func(result map[string]interface{}) {
+			entryOf(result, "unpacked_items", 0)["details"] = []interface{}{detail}
+		})
+	}
+	for _, detail := range []string{"cold@1", "cold@1: why"} {
+		if issues := cited(detail); len(issues) != 0 {
+			t.Errorf("%s: %v", detail, issues)
+		}
+	}
+	for _, other := range []string{"not-cold@1: x", "cold@12: x"} {
+		want := "invalid_proven_reason|vaccine#1: cites '" + other + "', which names no rule that actually blocks it"
+		if issues := cited(other); len(issues) != 1 || issues[0] != want {
+			t.Errorf("got %v, want %s", issues, want)
+		}
+	}
+}
+
+// An integer request field is judged by value, as every engine admits it.
+func TestAWholeFloatInTheRequestIsThatInteger(t *testing.T) {
+	written := strings.NewReplacer(
+		`"quantity":2`, `"quantity":2.0,"stop_index":1.0,"value":3.0,"max_stacked_items":2.0`,
+		`"tare_weight"`, `"quantity":5.0,"max_items":1.0,"cost_minor":0.0,"tare_weight"`,
+		`"time_limit_ms"`, `"max_containers":2.0,"time_limit_ms"`,
+	).Replace(twoCubesRequest)
+	answer, err := jsonvalue.DecodeBytes([]byte(twoCubesRequest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packed, err := Pack(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := jsonvalue.Indented(packed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	judge := func(request string) string {
+		issues, err := validation.ValidateResult([]byte(request), []byte(result))
+		return fmt.Sprint(issues, err)
+	}
+	if got, want := judge(written), judge(strings.ReplaceAll(written, ".0", "")); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	for _, wrong := range []string{"2.5", `"2"`, "true"} {
+		refused := judge(strings.Replace(twoCubesRequest, `"quantity":2`, `"quantity":`+wrong, 1))
+		if !strings.Contains(refused, "items[0].quantity must be an integer") {
+			t.Errorf("%s: %s", wrong, refused)
+		}
+	}
 }

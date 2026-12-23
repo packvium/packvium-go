@@ -13,6 +13,7 @@ import (
 	"os"
 	"unicode/utf8"
 
+	"github.com/packvium/packvium-go/internal/canonicaljson"
 	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/serialization"
 )
@@ -62,6 +63,10 @@ func run(input, output string) error {
 	// Malformed UTF-8 is refused rather than replaced, which would silently alter ids.
 	if !utf8.Valid(data) {
 		return errors.New("input is not valid UTF-8")
+	}
+	// The decoder reads every lone surrogate as U+FFFD, so two different ids would arrive as one.
+	if canonicaljson.HasLoneSurrogate(data) {
+		return errors.New("input carries a lone UTF-16 surrogate")
 	}
 	request, err := jsonvalue.DecodeBytes(data)
 	if err != nil {

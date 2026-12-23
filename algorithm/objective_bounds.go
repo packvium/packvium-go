@@ -108,6 +108,13 @@ var objectiveOrders = map[string][]boundKey{
 	LandedCostObjective:     withTerm(1, landedChargeTerm, positions(0, 1, 3, 4)),
 }
 
+// isGeometricTieBreak reports whether position of a covered objective's score only ranks
+// packings of equal count and cost: unused volume or stack height.
+func isGeometricTieBreak(objective string, position int) bool {
+	key := objectiveOrders[objective][position]
+	return key.term == "" && (key.position == 3 || key.position == 4)
+}
+
 const (
 	valueForgone      = "value_forgone"
 	achievedHeight    = "achieved_height"

@@ -233,21 +233,29 @@ func checkPolicyCitation(unpacked interface{}, spec *itemSpec, context *checkCon
 			itemID + ": no participating policy rule rules it out of every container"})
 		return
 	}
-	cited := ""
+	var cited []string
 	if details := get(unpacked, "details", nil); truthy(details) {
-		var parts []string
 		for _, detail := range items(details, "details") {
-			parts = append(parts, text(detail, "details"))
+			cited = append(cited, text(detail, "details"))
 		}
-		cited = strings.Join(parts, " ")
 	}
-	for _, rule := range blocking {
-		if strings.Contains(cited, pyStr(member(rule, "id"))+"@"+pyStr(member(rule, "version"))) {
-			return
+	for _, detail := range cited {
+		for _, rule := range blocking {
+			if cites(detail, rule) {
+				return
+			}
 		}
 	}
 	*issues = append(*issues, ResultIssue{"invalid_proven_reason",
-		itemID + ": cites " + pyRepr(cited) + ", which names no rule that actually blocks it"})
+		itemID + ": cites " + pyRepr(strings.Join(cited, " ")) + ", which names no rule that actually blocks it"})
+}
+
+// cites reports whether a policy_rule detail names this rule. The engines write
+// `<id>@<version>: <why>`, and only the whole citation counts: not-cold@1 and cold@12 do not
+// name cold@1.
+func cites(detail string, rule interface{}) bool {
+	citation := pyStr(member(rule, "id")) + "@" + pyStr(member(rule, "version"))
+	return detail == citation || strings.HasPrefix(detail, citation+":")
 }
 
 func checkObservations(proof, reason interface{}, itemID string, issues *[]ResultIssue) {

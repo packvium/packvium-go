@@ -223,6 +223,29 @@ func optionalInteger(value interface{}, what string) *big.Int {
 	return integer(value, what)
 }
 
+// wholeField is an integer request field judged by value, as every engine admits it: 2.0 is 2,
+// and a fraction, text or boolean is refused rather than counted with. Absent or null is fallback.
+func wholeField(owner interface{}, key string, fallback interface{}, where string) interface{} {
+	switch typed := get(owner, key, nil).(type) {
+	case nil:
+		return fallback
+	case *big.Int:
+		return typed
+	case float64:
+		if !math.IsInf(typed, 0) && typed == math.Trunc(typed) {
+			whole, _ := big.NewFloat(typed).Int(nil)
+			return whole
+		}
+	}
+	panic(shapeRefusal(where + "." + key + " must be an integer"))
+}
+
+// bigOrNil is a wholeField read with no fallback.
+func bigOrNil(value interface{}) *big.Int {
+	number, _ := value.(*big.Int)
+	return number
+}
+
 // intInstance is the value when the reference's isinstance(value, int) holds, which a
 // boolean satisfies; nil otherwise.
 func intInstance(value interface{}) *big.Int {

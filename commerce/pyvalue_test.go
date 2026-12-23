@@ -103,3 +103,26 @@ func TestPythonRepr(t *testing.T) {
 		}
 	}
 }
+
+// An answer would let not_in 5 allow everything; a rule nobody reaches changes nothing.
+func TestMembershipInAValueThatHoldsNothingIsRefusedOnceReached(t *testing.T) {
+	for _, operator := range []string{"in", "not_in"} {
+		for _, value := range []string{"5", "true"} {
+			document := mustDecode(t, `{"policy_rules":[{"rule_id":"r","versions":[{"scope":"hazmat","action":"reject",`+
+				`"priority":1,"effective_at":0,"reason":"x","predicates":[{"scope":"hazmat","field":"f",`+
+				`"operator":"`+operator+`","value":`+value+`}]}]}]}`)
+			decide := func(context string) error {
+				_, err := EvaluatePolicy(document, mustDecode(t, `{"scope":"hazmat","context":`+context+`,"as_of":0}`))
+				return err
+			}
+			want := "document.policy_rules: an in/not_in predicate needs a list, object or string value"
+			err := decide(`{"f":1}`)
+			if _, isInput := err.(*InputError); !isInput || err.Error() != want {
+				t.Errorf("%s %s: %v", operator, value, err)
+			}
+			if err := decide(`{}`); err != nil {
+				t.Errorf("%s %s unreached: %v", operator, value, err)
+			}
+		}
+	}
+}
