@@ -56,6 +56,13 @@ var notObjects = map[string]string{
 	"obstacle-additional-origin-zero":                      "a Point cannot hold a number instead of its coordinates",
 	"obstacle-additional-origin-nonempty-list":             "a Point cannot hold a list instead of its coordinates",
 	"obstacle-additional-origin-empty-string":              "a Point cannot hold text instead of its coordinates",
+	"axles-not-list":                                       "a Container holds its axles as a pair of Axle",
+	"axles-empty":                                          "a Container holds its axles as a pair of Axle",
+	"axles-one":                                            "a Container holds its axles as a pair of Axle",
+	"axles-three":                                          "a Container holds its axles as a pair of Axle",
+	"axles-entry-not-object":                               "an axle that is not an object is not an Axle",
+	"axles-position-missing":                               "Axle requires a position",
+	"axles-position-null":                                  "Axle requires a position",
 	"obstacle-additional-boxes-not-list":                   "an Obstacle holds its additional boxes as a slice",
 	"request-not-object":                                   "a request that is not an object has no objects",
 	"items-missing":                                        "the packer takes the items as an argument",
@@ -244,7 +251,7 @@ var differentOnPurpose = map[string]string{
 // skipped is pinned, so the skip set cannot grow without this line changing too: the
 // reference's 109 but the two units-length cases Go refuses alike on both paths, and the 42
 // typedOnly.
-const skipped = 193
+const skipped = 200
 
 type corpusCase struct {
 	name    string
@@ -255,7 +262,7 @@ func requestErrorCorpus(t *testing.T) []corpusCase {
 	t.Helper()
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.14.0"
+		ref = "v1.14.1"
 	}
 	content, err := exec.Command("git", "show", ref+":"+corpusPath).Output()
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"github.com/packvium/packvium-go/config"
 	"github.com/packvium/packvium-go/constraint"
 	"github.com/packvium/packvium-go/domain"
+	"github.com/packvium/packvium-go/units"
 )
 
 // unpackedReasons says why an item ended up unpacked, proven where pure geometry can prove
@@ -20,7 +21,7 @@ type reason struct {
 
 func (r *unpackedReasons) explain(item domain.ItemInstance, containers []*domain.Container, reached bool,
 	diagnostic *supportDiagnostic, opened map[string]int64, cfg *config.PackingConfig) domain.UnpackedItem {
-	found := r.reason(item, containers, reached)
+	found := r.reason(item, containers, reached, cfg.Clearance())
 	code := found.code
 	if code == "no_feasible_placement" && r.supportIsTheBlocker(item, diagnostic, cfg) {
 		code = "insufficient_support"
@@ -130,13 +131,14 @@ func fitsAlone(container *domain.Container, dimensions domain.Dimensions) bool {
 // reason runs the structural proofs first, since they hold whatever the search did, even past
 // the deadline; then what a registered constraint can prove; then what the search observed.
 // O(c * r).
-func (r *unpackedReasons) reason(item domain.ItemInstance, containers []*domain.Container, reached bool) reason {
-	if !fitsSomewhere(item, containers, domain.AllRotations()) {
+func (r *unpackedReasons) reason(item domain.ItemInstance, containers []*domain.Container, reached bool,
+	clearance units.Length) reason {
+	if !fitsSomewhere(item, containers, domain.AllRotations(), clearance) {
 		return reason{"no_compatible_container_dimensions", nil}
 	}
 	// Distinguishes "too big in any rotation" from "only this rotation restriction rules every
 	// container out"; both are pure geometry.
-	if !fitsSomewhere(item, containers, item.Item().AllowedRotations()) {
+	if !fitsSomewhere(item, containers, item.Item().AllowedRotations(), clearance) {
 		return reason{"rotation_restricted", nil}
 	}
 	weightFits := false
@@ -182,10 +184,13 @@ func (r *unpackedReasons) provenByConstraint(item domain.ItemInstance, container
 	return nil
 }
 
-func fitsSomewhere(item domain.ItemInstance, containers []*domain.Container, rotations []domain.Rotation) bool {
+// fitsSomewhere asks about the envelope every solver places, the clearance around it: a rotation
+// is the obstacle only if that envelope fits in another one.
+func fitsSomewhere(item domain.ItemInstance, containers []*domain.Container, rotations []domain.Rotation,
+	clearance units.Length) bool {
 	for _, container := range containers {
 		for _, oriented := range item.Item().Dimensions().UniqueRotations(rotations) {
-			if fitsAlone(container, oriented.Dimensions) {
+			if fitsAlone(container, oriented.Dimensions.Expand(clearance)) {
 				return true
 			}
 		}

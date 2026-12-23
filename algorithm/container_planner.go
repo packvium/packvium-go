@@ -134,11 +134,13 @@ func (p *containerPlanner) greedy(solver SingleContainerSolver, items []domain.I
 	if _, defaultSelector := p.selector.(DefaultContainerSelector); cfg.Objective() != "lowest_cost" || !defaultSelector {
 		return first
 	}
-	if first.reached || deadline.Expired() || !projectedCostCanBeat(first.packed, containers) {
+	if first.reached || !projectedCostCanBeat(first.packed, containers) {
 		return first
 	}
 	projected := p.greedyPlan(solver, items, start, reached, containers, cfg, stats, deadline, true)
+	// A plan a limit stopped is not comparable, and a larger budget could make it the cheaper one.
 	if projected.reached {
+		first.proven, first.reached = false, true
 		return first
 	}
 	firstScore := planScore(plan{packed: first.packed}, unpackedInstances(first.unpacked), cfg)

@@ -232,7 +232,7 @@ func checkGroups(request, result interface{}, issues *[]ResultIssue) {
 			if !present {
 				total = bi(0)
 			}
-			expected.set(group, add(total.(*big.Int), integer(field(raw, "quantity", bi(1)), "quantity")))
+			expected.set(group, add(total.(*big.Int), integer(wholeField(raw, "quantity", bi(1), "item"), "quantity")))
 		}
 	}
 	names := append([]interface{}(nil), located.keys...)

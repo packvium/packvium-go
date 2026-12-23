@@ -8,8 +8,8 @@ It accepts the same requests as every Packvium engine. Python, PHP, Java, .NET a
 The reference engine is the Python package, `packvium`; every release of this module is
 checked against its results byte for byte.
 
-> **Version 1.14.0.** This release corresponds to Packvium 1.14.0 in the other languages, and
-> it was checked against the 1.14.0 conformance corpus: every packing request, every commerce
+> **Version 1.14.1.** This release corresponds to Packvium 1.14.1 in the other languages, and
+> it was checked against the 1.14.1 conformance corpus: every packing request, every commerce
 > case, the execution plan and operational artifact of every expected result, every structured
 > request error, every plan-revision case and every result-validation case. Field names, status
 > codes and the objective vector stay the same for all of 1.x. A release can still change what
@@ -50,7 +50,7 @@ checked against its results byte for byte.
 ## Install
 
 ```bash
-go get github.com/packvium/packvium-go@v1.14.0
+go get github.com/packvium/packvium-go@v1.14.1
 ```
 
 Go 1.13 or newer. The module is checked on a real Go 1.13 toolchain, so projects that
@@ -1117,8 +1117,8 @@ places, none of which shows up in the conformance corpus:
 
 ## Versions and milestones
 
-The module's versions follow the Packvium releases: 1.14.0 here answers every request the way
-Packvium 1.14.0 does in the other languages. Within 1.x, field names, status codes and the
+The module's versions follow the Packvium releases: 1.14.1 here answers every request the way
+Packvium 1.14.1 does in the other languages. Within 1.x, field names, status codes and the
 objective vector do not change. What each release added is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Testing

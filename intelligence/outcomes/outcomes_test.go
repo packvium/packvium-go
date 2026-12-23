@@ -417,3 +417,37 @@ func TestEventsWithBigScoresReplayInRecordedOrder(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func scored(score interface{}) (OutcomeEvent, error) {
+	return NewOutcomeEvent(OutcomeEventSpec{EventID: "e1", DecisionID: "d1", EventType: AlternativeChosen,
+		Payload: map[string]interface{}{"objective_score": score}})
+}
+
+// A NaN equals nothing, so a redelivery of the event could never match the recorded one.
+func TestANaNInAPayloadIsRefusedAtAnyDepth(t *testing.T) {
+	for _, score := range []interface{}{math.NaN(), []interface{}{1, math.NaN()},
+		map[string]interface{}{"a": []interface{}{float32(math.NaN())}}} {
+		_, err := scored(score)
+		if err == nil || err.Error() != "payload field 'objective_score' is not a number" {
+			t.Errorf("%v: %v", score, err)
+		}
+	}
+	if _, err := scored(math.Inf(1)); err != nil {
+		t.Errorf("an infinity is a number: %v", err)
+	}
+}
+
+func TestChangingANestedListAfterwardsChangesNothingRecorded(t *testing.T) {
+	deep := map[string]interface{}{"deep": 2.0}
+	score := []interface{}{1.0, deep}
+	event, err := scored(score)
+	if err != nil {
+		t.Fatal(err)
+	}
+	score[0], deep["deep"] = 9, 9
+	event.Payload()["objective_score"].([]interface{})[0] = 8
+	want := []interface{}{int64(1), map[string]interface{}{"deep": int64(2)}}
+	if got := event.Payload()["objective_score"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("recorded %#v", got)
+	}
+}

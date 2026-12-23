@@ -102,14 +102,20 @@ func (predicate PolicyPredicate) matches(context *Object) (bool, error) {
 // so any other needle is simply not a member there rather than a TypeError or a key lookup.
 // A list keeps Python's equality membership. O(n) in the haystack.
 func policyContains(haystack, needle interface{}) (bool, error) {
-	if _, text := needle.(string); !text {
-		switch haystack.(type) {
-		case string, *Object:
+	switch haystack.(type) {
+	case string, *Object:
+		if _, text := needle.(string); !text {
 			return false, nil
 		}
+	case []interface{}:
+	default:
+		// Asked only once the rule is reached. An answer here would let not_in 5 allow anything.
+		return false, errNotACollection
 	}
 	return pythonContains(haystack, needle)
 }
+
+var errNotACollection = errors.New("an in/not_in predicate needs a list, object or string value")
 
 // PolicyRule is one immutable, numbered version of one rule id. All of its predicates
 // must match for it to apply.

@@ -20,7 +20,7 @@ type Candidate struct {
 // SingleContainerSolution is one container's packing from a single-container solver.
 // Exhaustive is true only when the search space was explored to the end; DominantLattice only
 // when the grid really built the container from its lattice arithmetic, since a delegated
-// answer is not the provably dominant one the portfolio short-circuit assumes.
+// answer is an ordinary search answer, which the portfolio's lattice exit must not act on.
 type SingleContainerSolution struct {
 	State            *ContainerState
 	Unpacked         []domain.ItemInstance

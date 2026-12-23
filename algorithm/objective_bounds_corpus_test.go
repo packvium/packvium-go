@@ -56,7 +56,7 @@ func sceneRef() string {
 	if ref := os.Getenv("PACKVIUM_CONFORMANCE_REF"); ref != "" {
 		return ref
 	}
-	return "v1.14.0"
+	return "v1.14.1"
 }
 
 // TestMatchesTheSharedBoundCorpus recomputes the vectors the reference wrote at the tag. It

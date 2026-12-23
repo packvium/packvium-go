@@ -166,7 +166,7 @@ func (g GridSolver) PackOne(container *domain.Container, sequence int64, items [
 		stats.CandidatePointsConsidered += total
 		stats.CandidatesEvaluated += total
 		stats.PlacementsAttempted += total
-		return plainSolution(state, items[total:])
+		return SingleContainerSolution{State: state, Unpacked: items[total:], DominantLattice: true}
 	}
 	placed := layOut(state, items, best, total, cfg, stats, deadline)
 	if prototype.Group() != nil && placed < int64(len(items)) {
@@ -223,8 +223,13 @@ func bestLattice(container *domain.Container, prototype *domain.Item, cfg *confi
 		}
 		nx := inner.Length().Ticks() / envelope.Length().Ticks()
 		ny := inner.Width().Ticks() / envelope.Width().Ticks()
-		layerStep := envelope.Height().Ticks() - nestingTicks
-		nz := domain.ColumnLayers(inner.Height().Ticks(), envelope.Height().Ticks(), nestingTicks)
+		// Turned no taller than its nesting height, an item sinks into nothing: a plain stack.
+		sink := int64(0)
+		if nestingTicks < envelope.Height().Ticks() {
+			sink = nestingTicks
+		}
+		layerStep := envelope.Height().Ticks() - sink
+		nz := domain.ColumnLayers(inner.Height().Ticks(), envelope.Height().Ticks(), sink)
 		if singleLayer {
 			nz = ints.Min(nz, 1)
 		}
@@ -244,7 +249,7 @@ func bestLattice(container *domain.Container, prototype *domain.Item, cfg *confi
 		score := SortKey{Big(new(big.Int).Neg(capacity)), Big(envelope.Volume()), Str(string(oriented.Rotation))}
 		if bestScore == nil || score.Compare(bestScore) < 0 {
 			bestScore = score
-			best = lattice{oriented.Rotation, physical, envelope, nx, ny, layerStep, nestingTicks, saturatedInt64(capacity)}
+			best = lattice{oriented.Rotation, physical, envelope, nx, ny, layerStep, sink, saturatedInt64(capacity)}
 		}
 	}
 	return best

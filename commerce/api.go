@@ -270,6 +270,9 @@ func EvaluatePolicy(document, request interface{}) (Result, error) {
 		return nil, err
 	}
 	decision, err := decideRequest(loaded.Policies, scope, checked.(*Object), fields, pin)
+	if err == errNotACollection {
+		return nil, inputError("document.policy_rules", err.Error())
+	}
 	if err != nil {
 		return answer("decision", nil, err)
 	}

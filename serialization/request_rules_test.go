@@ -1,11 +1,13 @@
 package serialization
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/packvium/packvium-go/config"
 	"github.com/packvium/packvium-go/domain"
+	"github.com/packvium/packvium-go/internal/jsonvalue"
 )
 
 // The structured request errors, after the reference's tests/test_request_errors.py.
@@ -379,5 +381,63 @@ func TestTheBilledWeightCeilingAdmitsOneThousandMillimetresAndAnObjectiveThatBil
 				t.Errorf("%s refused: %v", name, err)
 			}
 		}
+	}
+}
+
+func TestMalformedAxlesAreRefusedAtTheirPointer(t *testing.T) {
+	for _, c := range []struct{ axles, reason, field, detail string }{
+		{`{"position":"10"}`, "wrong_type", "", "must be a list"},
+		{`[{"position":"10"}]`, "invalid_value", "", "must list exactly the front and the rear axle"},
+		{`[{"position":"10"},20]`, "wrong_type", "/1", "must be an object"},
+		{`[{},{"position":"20"}]`, "missing_field", "/0/position", "is required"},
+		{`[{"position":"10"},{"position":[20]}]`, "wrong_type", "/1/position", "must be a measure"},
+		{`[{"position":"10","max_load":"-1"},{"position":"20"}]`, "negative_measure", "/0/max_load", "cannot be negative"},
+		{`[{"position":"10"},{"position":"10"}]`, "invalid_value", "",
+			"must place the front axle nearer the origin than the rear axle"},
+		{`[{"position":"10"},{"position":"201"}]`, "invalid_value", "", "must lie within inner_dimensions length"},
+	} {
+		request, err := jsonvalue.DecodeBytes([]byte(`{"items":[{"id":"cube","dimensions":{"length":"10","width":"10","height":"10"}}],` +
+			`"containers":[{"id":"box","inner_dimensions":{"length":"200","width":"100","height":"100"},"axles":` + c.axles + `}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Pack(request)
+		var refused *domain.InvalidRequestError
+		if !errors.As(err, &refused) {
+			t.Errorf("%s: %v", c.axles, err)
+			continue
+		}
+		if refused.Reason != c.reason || refused.Field != "/containers/0/axles"+c.field || refused.Detail != c.detail {
+			t.Errorf("%s: %s %s %s", c.axles, refused.Reason, refused.Field, refused.Detail)
+		}
+	}
+}
+
+func TestACatalogVersionIsAnIntegerByValueAndOneEveryEngineHolds(t *testing.T) {
+	pack := func(version string) (map[string]interface{}, error) {
+		request, err := jsonvalue.DecodeBytes([]byte(`{"items":[{"id":"cube","dimensions":{"length":"10","width":"10","height":"10"}}],` +
+			`"containers":[{"id":"box","inner_dimensions":{"length":"20","width":"20","height":"20"}}],` +
+			`"catalog_versions_used":[{"catalog_id":"c","version":` + version + `,"effective_at":0,"resolved_at":0}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Pack(request)
+	}
+	for version, want := range map[string]string{"2.0": "2", "9223372036854775807": "9223372036854775807"} {
+		result, err := pack(version)
+		if err != nil {
+			t.Fatalf("%s: %v", version, err)
+		}
+		encoded, err := jsonvalue.Indented(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(encoded, `"version": `+want+"\n") {
+			t.Errorf("%s: not echoed as %s", version, want)
+		}
+	}
+	_, err := pack("9223372036854775808")
+	if err == nil || !strings.Contains(err.Error(), "catalog_versions_used[0].version must be <= 9223372036854775807") {
+		t.Errorf("past int64: %v", err)
 	}
 }

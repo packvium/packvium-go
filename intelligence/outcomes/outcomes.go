@@ -24,6 +24,7 @@ package outcomes
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"sort"
@@ -181,6 +182,9 @@ func NewOutcomeEvent(spec OutcomeEventSpec) (OutcomeEvent, error) {
 	if err := validatePayload(spec.EventType, spec.Payload); err != nil {
 		return OutcomeEvent{}, err
 	}
+	if err := refuseNaN(spec.Payload); err != nil {
+		return OutcomeEvent{}, err
+	}
 	frozen := spec
 	frozen.Payload = admittedPayload(spec.Payload)
 	return OutcomeEvent{frozen}, nil
@@ -195,22 +199,74 @@ func NewOutcomeEvent(spec OutcomeEventSpec) (OutcomeEvent, error) {
 func admittedPayload(payload map[string]interface{}) map[string]interface{} {
 	admitted := make(map[string]interface{}, len(payload))
 	for field, value := range payload {
-		if integer, ok := canonicaljson.Integer(value); ok {
-			value = integer
-		} else if exact, ok := canonicaljson.ExactInteger(value); ok {
-			value = exact
-		}
-		admitted[field] = value
+		admitted[field] = admittedValue(value)
 	}
 	return admitted
 }
 
-func copyPayload(payload map[string]interface{}) map[string]interface{} {
-	copied := make(map[string]interface{}, len(payload))
-	for field, value := range payload {
-		copied[field] = value
+// admittedValue is one payload value, its nested lists and maps copied too: the caller keeps
+// the ones it passed, and changing them must not rewrite a recorded event.
+func admittedValue(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		return admittedPayload(typed)
+	case []interface{}:
+		copied := make([]interface{}, len(typed))
+		for index, entry := range typed {
+			copied[index] = admittedValue(entry)
+		}
+		return copied
 	}
-	return copied
+	if integer, ok := canonicaljson.Integer(value); ok {
+		return integer
+	}
+	if exact, ok := canonicaljson.ExactInteger(value); ok {
+		return exact
+	}
+	return value
+}
+
+// refuseNaN: a NaN equals nothing, itself included, so no redelivery of the event could ever
+// match. Names the first such field in code-point order. O(payload).
+func refuseNaN(payload map[string]interface{}) error {
+	names := make([]string, 0, len(payload))
+	for name := range payload {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if holdsNaN(payload[name]) {
+			return fmt.Errorf("payload field %s is not a number", pyrepr.String(name))
+		}
+	}
+	return nil
+}
+
+func holdsNaN(value interface{}) bool {
+	switch typed := value.(type) {
+	case float64:
+		return math.IsNaN(typed)
+	case float32:
+		return math.IsNaN(float64(typed))
+	case map[string]interface{}:
+		for _, entry := range typed {
+			if holdsNaN(entry) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, entry := range typed {
+			if holdsNaN(entry) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func copyPayload(payload map[string]interface{}) map[string]interface{} {
+	// Already admitted, so this only copies, nested lists and maps included.
+	return admittedPayload(payload)
 }
 
 // EventID keys the event itself.

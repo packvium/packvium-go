@@ -108,9 +108,14 @@ func (s *HomogeneousBlockSolver) supports(container *domain.Container, items []d
 		len(container.TagLimitNames()) > 0 || container.MaxStackDensity() != nil || container.VoidFillReserveRatio() > 0 {
 		return false
 	}
+	// A quantity's instances share one Item, so each is asked once.
+	asked := map[*domain.Item]bool{}
 	for _, instance := range items {
-		if !unrestricted(instance.Item()) {
-			return false
+		if item := instance.Item(); !asked[item] {
+			if !unrestricted(item) {
+				return false
+			}
+			asked[item] = true
 		}
 	}
 	return true

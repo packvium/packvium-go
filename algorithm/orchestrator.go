@@ -56,17 +56,23 @@ func (o *SolverOrchestrator) SolvePortfolioFrom(items []domain.ItemInstance, con
 	cfg *config.PackingConfig, deadline *Deadline, preloaded []*domain.PackedContainer) PortfolioRun {
 	starts := o.starts(items, containers, cfg)
 	budget := cfg.EffortBudget()
+	var cutBlocks *start
 	if budget != nil && budget.MaxRestarts != nil && *budget.MaxRestarts < int64(len(starts)) {
+		// The added block start is always last, so a cut list has lost it.
+		if last := starts[len(starts)-1]; isAddedBlockStart(last.solver) {
+			cutBlocks = &last
+		}
 		starts = starts[:*budget.MaxRestarts]
 	}
-	run := o.solveSequential(items, containers, cfg, deadline, starts, budget, preloaded)
+	run := o.solveSequential(items, containers, cfg, deadline, starts, budget, preloaded, cutBlocks)
 	return withoutABlockStartThatOnlyTies(run, starts, cfg)
 }
 
 func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, containers []*domain.Container,
 	cfg *config.PackingConfig, deadline *Deadline, starts []start, budget *config.EffortBudget,
-	preloaded []*domain.PackedContainer) PortfolioRun {
+	preloaded []*domain.PackedContainer, cutBlocks *start) PortfolioRun {
 	var results []RawSolution
+	onlyBlocksLeft := false
 	completed := map[string]start{}
 	weights := sliceWeights(starts)
 	weightsLeft := suffixSums(weights)
@@ -74,9 +80,13 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 	for index, current := range starts {
 		records[index] = result.StartRecord{ID: current.id()}
 	}
-	for position, current := range starts {
+	for position := range starts {
+		current := starts[position]
 		if deadline.Expired() {
 			break
+		}
+		if onlyBlocksLeft && !isAddedBlockStart(current.solver) {
+			continue
 		}
 		if isRefinement(current.orderName) {
 			refined, eligible := refinementOf(current, results, completed, cfg)
@@ -92,6 +102,9 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 		}
 		slice := startBudget(deadline, budget, stats, weightsLeft[position], weight)
 		startConfig := startConfigFor(current.orderName, cfg)
+		if cfg.Profile() == config.Quality && isAddedBlockStart(current.solver) {
+			startConfig = onePlan(cfg)
+		}
 		outcome := o.acrossContainers(current.solver, current.order, containers, startConfig, stats, slice, preloaded)
 		wallReached, effortReached := limitsReached(outcome.reached, slice.EffortStopped(), slice.RemainingNS())
 		unpacked := outcome.unpacked
@@ -103,15 +116,69 @@ func (o *SolverOrchestrator) solveSequential(items []domain.ItemInstance, contai
 		completed[current.id()] = current
 		records[position] = result.StartRecord{ID: current.id(), Started: true, Completed: !outcome.reached,
 			Truncated: outcome.reached}
-		// A single type's densest packing is the lattice just tried: once it placed everything,
-		// no default-scored start can do better, so the rest would only spend the deadline. That
-		// holds only when the lattice arithmetic really ran, and never for a custom scorer,
-		// which asks for a placement behaviour the lattice cannot honour.
+		// A complete lattice ends the search where it attains the request's bound, and elsewhere
+		// leaves the added block start alone to run: it can fill the strip a lattice leaves and it
+		// is bounded, where a per-item search spends what is left of the deadline. That holds
+		// only when the lattice arithmetic really ran, and never for a custom scorer, which asks
+		// for a placement behaviour the lattice cannot honour.
 		if outcome.dominantLattice && len(unpacked) == 0 && o.customScorer == nil {
-			break
+			if latticeSettles(results[len(results)-1], containers, cfg) {
+				break
+			}
+			onlyBlocksLeft = true
+			// A restart budget cut the block start; the starts before it no longer run, so it
+			// takes the last slot. A budget of one has no slot left.
+			if last := len(starts) - 1; cutBlocks != nil && last > 0 {
+				starts[last] = *cutBlocks
+				records[last] = result.StartRecord{ID: cutBlocks.id()}
+			}
 		}
 	}
-	return o.finishPortfolio(items, containers, deadline, results, records, preloaded)
+	return o.finishPortfolio(items, containers, cfg, deadline, results, records, preloaded)
+}
+
+// blockStartScanLimit is the most items x containers a block start after a complete lattice
+// may scan. Every container a start opens walks the items still left, so its time grows with
+// that product; past this the lattice's own answer stands rather than spending the deadline.
+const blockStartScanLimit = 2000000
+
+// isAddedBlockStart reports whether a start is the block start the portfolio adds, which
+// carries its own node bound, rather than one the profile or the caller named.
+func isAddedBlockStart(solver SingleContainerSolver) bool {
+	blocks, ok := solver.(*HomogeneousBlockSolver)
+	return ok && blocks.nodeLimit != nil
+}
+
+// latticeSettles reports whether the search ends at a complete lattice answer. It does where
+// the score attains the request's lower bound on every position that decides what is shipped
+// and what it costs; the geometric tie-breaks after them, unused volume and stack height, are
+// not asked, since no search runs for those alone. Without a bound nothing is proven. It also
+// ends where the block start would scan past blockStartScanLimit, which settles the time and
+// not the question. The answer is complete, so its instances are the request's and the bound is
+// read from them: ObjectiveBoundForConfig's cost, plus O(n + c) to score the answer.
+func latticeSettles(solution RawSolution, containers []*domain.Container, cfg *config.PackingConfig) bool {
+	placed := int64(0)
+	for _, container := range solution.Containers {
+		placed += container.PlacementCount()
+	}
+	if placed*int64(len(solution.Containers)) > blockStartScanLimit {
+		return true
+	}
+	instances := make([]domain.ItemInstance, 0, placed)
+	for _, container := range solution.Containers {
+		instances = append(instances, container.Instances()...)
+	}
+	objectiveBound := ObjectiveBoundForConfig(instances, containers, cfg)
+	if objectiveBound == nil {
+		return false
+	}
+	score := ResolveObjective(cfg.Objective(), cfg).Score(solution)
+	for position, least := range objectiveBound {
+		if !isGeometricTieBreak(cfg.Objective(), position) && score[position] > least {
+			return false
+		}
+	}
+	return true
 }
 
 // sliceWeights is each start's weight in the time slicing. The late-type neighbourhoods are
@@ -183,7 +250,7 @@ func relabelEffort(unpacked []domain.UnpackedItem) []domain.UnpackedItem {
 }
 
 func (o *SolverOrchestrator) finishPortfolio(items []domain.ItemInstance, containers []*domain.Container,
-	deadline *Deadline, results []RawSolution, records []result.StartRecord,
+	cfg *config.PackingConfig, deadline *Deadline, results []RawSolution, records []result.StartRecord,
 	preloaded []*domain.PackedContainer) PortfolioRun {
 	globalDeadline := deadline.Expired()
 	finished := make([]result.StartRecord, len(records))
@@ -196,7 +263,7 @@ func (o *SolverOrchestrator) finishPortfolio(items []domain.ItemInstance, contai
 		fallbackID := "portfolio:fallback"
 		unpacked := make([]domain.UnpackedItem, len(items))
 		for index, item := range items {
-			found := o.reasons.reason(item, containers, true)
+			found := o.reasons.reason(item, containers, true, cfg.Clearance())
 			unpacked[index] = domain.NewUnpackedItem(item, found.code, found.details)
 		}
 		solutions = append(solutions, RawSolution{SolverName: fallbackID,
@@ -223,13 +290,14 @@ func (o *SolverOrchestrator) starts(items []domain.ItemInstance, containers []*d
 		}
 	}
 	// Last, so a restart budget drops it first and the profile's own starts keep theirs.
+	var added []start
 	if len(orders) > 0 {
 		if blocks := o.blockStart(items, containers, cfg); blocks != nil {
-			starts = append(starts, start{blocks, orders[0].Name, orders[0].Order})
+			added = []start{{blocks, orders[0].Name, orders[0].Order}}
 		}
 	}
 	if cfg.ContainerPlanBeamWidth() <= 1 || cfg.Profile() != config.Quality {
-		return starts
+		return append(starts, added...)
 	}
 	withGreedy := make([]start, 0, len(starts))
 	var extreme *start
@@ -243,7 +311,7 @@ func (o *SolverOrchestrator) starts(items []domain.ItemInstance, containers []*d
 		}
 	}
 	if extreme == nil {
-		return withGreedy
+		return append(withGreedy, added...)
 	}
 	// The refinements are placeholders until they run: each re-runs the best eligible
 	// extreme-point answer found before it (refinementOf), so its solver and order are only
@@ -251,7 +319,8 @@ func (o *SolverOrchestrator) starts(items []domain.ItemInstance, containers []*d
 	for _, itemType := range sortedItemTypes(items) {
 		withGreedy = append(withGreedy, start{extreme.solver, neighbourhoodPrefix + itemType, extreme.order})
 	}
-	return append(withGreedy, start{extreme.solver, bestBeam, extreme.order})
+	withGreedy = append(withGreedy, start{extreme.solver, bestBeam, extreme.order})
+	return append(withGreedy, added...)
 }
 
 const (
@@ -356,6 +425,14 @@ func startConfigFor(orderName string, cfg *config.PackingConfig) *config.Packing
 	return cfg
 }
 
+// onePlan is the configuration the added block start searches with under quality: one container
+// plan, as balanced runs it by default, since the start is there to be cheap.
+func onePlan(cfg *config.PackingConfig) *config.PackingConfig {
+	options := cfg.Options()
+	options.ContainerPlanBeamWidth, options.ContainerPlanNodeLimit = 1, 1
+	return mustConfig(options)
+}
+
 // mustConfig builds a configuration derived from a valid one, which cannot be refused.
 func mustConfig(options config.Options) *config.PackingConfig {
 	derived, err := config.New(options)
@@ -365,35 +442,40 @@ func mustConfig(options config.Options) *config.PackingConfig {
 	return derived
 }
 
-// blockStartNodeLimit is the lattice nodes the block start added to fast and balanced may
+// blockStartNodeLimit is the lattice nodes the added block start may
 // enumerate per mode: the bound quality gives the same solver through
 // containerPlanNodeLimit.
 const blockStartNodeLimit = 100_000
 
-// blockStart is the block start fast and balanced add to their own, or nil.
+// blockStart is the block start the portfolio adds to the profile's own, or nil.
 // Single-type blocks fill a carton load in milliseconds where a per-item search spends its
 // whole budget, so the low-latency profiles run them as one more start and let the score
 // decide; only where the lattice can express the whole request, since a start that fell back
-// to the per-item solver would repeat one already in the portfolio. One item type is the
-// grid's case, and it is exact there. O(n + c * n) to check the gates.
+// to the per-item solver would repeat one already in the portfolio. Every profile adds it to a
+// request GridSolver takes: one lattice per container is not always the densest packing of a
+// type that is not a cube, and the strip it leaves can hold turned copies. O(n + c * t) for t
+// distinct item types, to check the gates.
 func (o *SolverOrchestrator) blockStart(items []domain.ItemInstance, containers []*domain.Container,
 	cfg *config.PackingConfig) *HomogeneousBlockSolver {
-	if (cfg.Profile() != config.Fast && cfg.Profile() != config.Balanced) || len(cfg.Solvers()) > 0 {
+	if len(cfg.Solvers()) > 0 || len(o.customSolvers) > 0 || len(o.customConstraints) > 0 {
 		return nil
 	}
-	if len(o.customSolvers) > 0 || len(o.customConstraints) > 0 || len(sortedItemTypes(items)) < 2 {
+	fungible := GridSolver{}.Supports(items)
+	if cfg.Profile() != config.Fast && cfg.Profile() != config.Balanced && !fungible {
 		return nil
 	}
 	// A lattice takes whichever type fills best; it cannot honour a caller's say over which
 	// item goes first, so it stays out when the items do not all lead alike.
-	for _, item := range items[1:] {
+	// items is empty where fixed placements cover the whole request.
+	for _, item := range items {
 		if OrderingLead(item, cfg).Compare(OrderingLead(items[0], cfg)) != 0 {
 			return nil
 		}
 	}
 	modes := []blockMode{countMode, volumeMode}
-	if cfg.Profile() == config.Fast {
-		// One enumeration, the one the objective ranks by: fast is latency-bound.
+	if cfg.Profile() == config.Fast || fungible {
+		// One enumeration, the one the objective ranks by: fast is latency-bound, and where
+		// every item is the same box the most pieces are also the most volume.
 		modes = []blockMode{countMode}
 		if ranksByVolume(cfg) {
 			modes = []blockMode{volumeMode}
@@ -416,16 +498,17 @@ func (o *SolverOrchestrator) blockStart(items []domain.ItemInstance, containers 
 // which would hand the result to a lattice that knows nothing of the orderings the profile's
 // own starts honour. Its start record stays. O(s) scores.
 func withoutABlockStartThatOnlyTies(run PortfolioRun, starts []start, cfg *config.PackingConfig) PortfolioRun {
-	if len(starts) == 0 {
-		return run
+	added := ""
+	for _, current := range starts {
+		if isAddedBlockStart(current.solver) {
+			added = current.id()
+			break
+		}
 	}
-	last := starts[len(starts)-1]
-	blocks, ok := last.solver.(*HomogeneousBlockSolver)
-	if !ok || blocks.nodeLimit == nil {
+	if added == "" {
 		return run
 	}
 	scorer := ResolveObjective(cfg.Objective(), cfg)
-	added := last.id()
 	var bestOwn ObjectiveScore
 	for _, solution := range run.Solutions {
 		if solution.SolverName == added {

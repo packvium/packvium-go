@@ -17,6 +17,23 @@ func checkCurrency(request, result interface{}, issues *[]ResultIssue) {
 	}
 }
 
+// checkContainerIDs: no two containers carry one id, or a group split over two of them would
+// read as together. One that states none is judged as before, by the ids of its placements.
+// O(containers).
+func checkContainerIDs(result interface{}, issues *[]ResultIssue) {
+	seen := map[string]bool{}
+	for _, container := range items(member(result, "containers"), "result.containers") {
+		id, named := get(container, "id", nil).(string)
+		if !named {
+			continue
+		}
+		if seen[id] {
+			*issues = append(*issues, ResultIssue{"duplicate_container_id", id})
+		}
+		seen[id] = true
+	}
+}
+
 // checkPlacementIDs: every reported placement carries its placement_id, the canonical JSON of
 // [container id, x, y, z, item type, orientation] with the position in ticks, and no two carry
 // the same one. Read from the result as reported: a lattice summary has no placement objects,

@@ -59,21 +59,9 @@ func checkReferenceOutcome(t *testing.T, testCase *Object, result Result, err er
 		}
 		return
 	}
-	if expected, present := testCase.Get("input_error"); present {
-		if _, isInput := err.(*InputError); !isInput {
-			t.Fatalf("expected input error %q, got %v (%T)", expected, err, err)
-		}
-		if err.Error() != expected.(string) {
-			t.Fatalf("\nexpected %s\nobserved %s", expected, err)
-		}
-		return
-	}
-	expected := testCase.lookup("failure").(string)
-	if err == nil {
-		t.Fatalf("expected failure %q, got a result", expected)
-	}
-	if _, isInput := err.(*InputError); isInput {
-		t.Fatalf("expected a failure outside the input-error type, got input error %v", err)
+	expected := testCase.lookup("input_error").(string)
+	if _, isInput := err.(*InputError); !isInput {
+		t.Fatalf("expected input error %q, got %v (%T)", expected, err, err)
 	}
 	if err.Error() != expected {
 		t.Fatalf("\nexpected %s\nobserved %s", expected, err)
