@@ -67,6 +67,14 @@ type orderStrategy struct {
 	key  func(domain.ItemInstance) SortKey
 }
 
+// volumeOrderKey orders the largest items first: the "volume" strategy, and the order an
+// order is finished in.
+func volumeOrderKey(item domain.ItemInstance, cfg *config.PackingConfig) SortKey {
+	dimensions := item.Item().Dimensions()
+	return leadKey(item, cfg, Big(negated(dimensions.Volume())), Int(-dimensions.MaxEdge()),
+		Int(-item.Item().Weight().Ticks()), Str(item.ID()))
+}
+
 // builtInStrategies are keyed behind OrderingLead, which carries priority, route stop and
 // value.
 func builtInStrategies(cfg *config.PackingConfig) []orderStrategy {
@@ -83,11 +91,7 @@ func builtInStrategies(cfg *config.PackingConfig) []orderStrategy {
 			}})
 	}
 	largeFirst := []orderStrategy{
-		{"volume", func(item domain.ItemInstance) SortKey {
-			dimensions := item.Item().Dimensions()
-			return leadKey(item, cfg, Big(negated(dimensions.Volume())), Int(-dimensions.MaxEdge()),
-				Int(-item.Item().Weight().Ticks()), Str(item.ID()))
-		}},
+		{"volume", func(item domain.ItemInstance) SortKey { return volumeOrderKey(item, cfg) }},
 		{"base_area", func(item domain.ItemInstance) SortKey {
 			dimensions := item.Item().Dimensions()
 			return leadKey(item, cfg, NegatedArea(dimensions.ExactBaseArea()), Big(negated(dimensions.Volume())), Str(item.ID()))

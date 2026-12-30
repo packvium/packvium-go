@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
+	"strings"
 	"testing"
 )
 
@@ -138,6 +139,34 @@ func TestRoundingTiesToEven(t *testing.T) {
 		}
 		if got := Round(value, c.rounding).Int64(); got != c.want {
 			t.Errorf("Round(%s, %s) = %d, want %d", c.text, c.rounding, got, c.want)
+		}
+	}
+}
+
+// Capping each side at 64 digits before the division read 5 mm as 1 mm.
+func TestFractionWithLongSidesIsReadAsItsValue(t *testing.T) {
+	zeros := func(digits string, count int) string { return digits + strings.Repeat("0", count) }
+	for _, c := range []struct {
+		text string
+		want int64
+	}{
+		{zeros("2", 63) + "/" + zeros("1", 63), 2}, {zeros("5", 64) + "/" + zeros("1", 64), 5},
+		{zeros("2", 70) + "/" + zeros("1", 70), 2}, {zeros("5", 64) + "/" + zeros("1", 60), 50000},
+		{zeros("9", 59) + "/" + zeros("9", 64), 0}, {"1 " + zeros("4", 70) + "/" + zeros("2", 70), 3},
+		{zeros("15", 70) + "/" + zeros("1", 71), 2}, {zeros("2", 4299) + "/" + zeros("1", 4299), 2},
+		{"1/" + zeros("1", 5000), 0}, {"0/" + zeros("1", 5000), 0},
+	} {
+		value, err := TextQuantity(c.text).Rational()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Round(value, Nearest).Int64(); got != c.want {
+			t.Errorf("a fraction of %d characters rounds to %d, want %d", len(c.text), got, c.want)
+		}
+	}
+	for _, text := range []string{zeros("2", 4300) + "/" + zeros("1", 4300), "1 " + zeros("1", 4300) + "/" + zeros("2", 4300)} {
+		if value, err := TextQuantity(text).Rational(); err == nil {
+			t.Errorf("a fraction of 4301 digits a side was read as %s", value.FloatString(3))
 		}
 	}
 }

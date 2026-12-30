@@ -103,6 +103,44 @@ func TestEveryExamplePrintsItsRecordedAnswer(t *testing.T) {
 	}
 }
 
+// A reader copies an example into their own module, where this module's internal packages are
+// out of reach. Building the copies there is the only check that sees it: here they compile.
+func TestEveryExampleBuildsInAnotherModule(t *testing.T) {
+	library, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shop, err := ioutil.TempDir("", "packvium-examples-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(shop)
+	write(t, filepath.Join(shop, "go.mod"), []byte("module example.com/shop\n\ngo 1.13\n\n"+
+		"require github.com/packvium/packvium-go v0.0.0\n\n"+
+		"replace github.com/packvium/packvium-go => "+strconv.Quote(library)+"\n"))
+	for _, name := range exampleNames(t) {
+		source, err := ioutil.ReadFile(filepath.Join(name, "main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(shop, name, "main.go"), source)
+	}
+	build := exec.Command("go", "build", "./...")
+	build.Dir = shop
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("the examples do not build outside packvium-go: %v\n%s", err, output)
+	}
+}
+
+func write(t *testing.T, path string, content []byte) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ioutil.WriteFile(path, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func exampleNames(t *testing.T) []string {
 	entries, err := ioutil.ReadDir(".")
 	if err != nil {

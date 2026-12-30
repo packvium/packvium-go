@@ -12,7 +12,8 @@ import (
 // integer. The three cases whose answer changed when a whole float became that integer and
 // every predicate value and context entry was held to it (two big-int policies, a 1.0
 // weight) were rerun at the 1.13.0 working tree, which also produced the eight cases from
-// policy-whole-float-in-list-equals-integer on. Every entry
+// policy-whole-float-in-list-equals-integer on. input-null-tariffs was rerun at the 1.15.0
+// working tree, which reads a null section as an absent one. Every entry
 // carries exactly one of: "result" (the canonical JSON answer), "input_error" (the
 // CommerceInputError message) or "failure" (an error the reference raises outside its input-error type).
 func TestReferenceCases(t *testing.T) {

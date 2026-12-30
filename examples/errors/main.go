@@ -31,7 +31,6 @@ import (
 	"strings"
 
 	"github.com/packvium/packvium-go/domain"
-	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/serialization"
 )
 
@@ -51,9 +50,9 @@ const orderJSON = `{
 
 // order is a fresh decoded copy, so each variant below edits its own document.
 func order() object {
-	value, err := jsonvalue.DecodeBytes([]byte(orderJSON))
-	check(err)
-	return value.(object)
+	var decoded object
+	check(json.Unmarshal([]byte(orderJSON), &decoded))
+	return decoded
 }
 
 // resolve is every value along a JSON Pointer, root first, so a message can name the item by

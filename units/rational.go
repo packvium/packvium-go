@@ -45,6 +45,13 @@ const MaxFractionDigits = 18
 // sixteen digits), so its exact value cannot change the verdict.
 const significantDigits = 64
 
+// maxFractionDigits is the longest side of a fraction read exactly: what Python's int converts.
+const maxFractionDigits = 4300
+
+// decisiveDigitGap: sides whose lengths differ by more digits than this name a value past every
+// maximum, or one that rounds to no tick, in every unit: the largest multiplier has ten digits.
+const decisiveDigitGap = 40
+
 // The one measure grammar every engine shares: an optional sign and ASCII digits, with an
 // optional fraction part holding a digit on each side of the point; or `n/d`; or a mixed
 // `w n/d`. Spaces inside a fraction are ASCII whitespace. No exponent, underscore, bare `.5`
@@ -75,15 +82,22 @@ func parseRational(raw string) (*big.Rat, error) {
 	text := strings.ReplaceAll(stripASCIISpace(raw), "\u00a0", " ")
 	negative := strings.HasPrefix(text, "-")
 	if groups := mixedPattern.FindStringSubmatch(text); groups != nil {
-		whole, numerator, denominator := digits(groups[1]), digits(groups[2]), digits(groups[3])
+		numerator, denominator, err := fractionSides(groups[2], groups[3])
+		if err != nil {
+			return nil, err
+		}
 		// The sign comes from the written text, not from the value of the whole part, so
 		// "-0 1/2" is minus one half rather than plus one half.
-		magnitude := new(big.Int).Mul(whole, denominator)
+		magnitude := new(big.Int).Mul(digits(groups[1]), denominator)
 		magnitude.Add(magnitude, numerator)
 		return fraction(signed(magnitude, negative), denominator)
 	}
 	if groups := simplePattern.FindStringSubmatch(text); groups != nil {
-		return fraction(signed(digits(groups[1]), negative), digits(groups[2]))
+		numerator, denominator, err := fractionSides(groups[1], groups[2])
+		if err != nil {
+			return nil, err
+		}
+		return fraction(signed(numerator, negative), denominator)
 	}
 	groups := plainDecimal.FindStringSubmatch(text)
 	if groups == nil {
@@ -116,15 +130,47 @@ func fraction(numerator, denominator *big.Int) (*big.Rat, error) {
 	return new(big.Rat).SetFrac(numerator, denominator), nil
 }
 
+// fractionSides reads the two sides of a written fraction, whose quotient is the value's own: a
+// quotient of two numbers each capped by digits is not the capped quotient. O(length) but for
+// the sides read exactly, which are bounded.
+func fractionSides(numerator, denominator string) (*big.Int, *big.Int, error) {
+	top, bottom := len(strings.TrimLeft(numerator, "0")), len(strings.TrimLeft(denominator, "0"))
+	longer := top
+	if bottom > longer {
+		longer = bottom
+	}
+	if top == 0 || bottom == 0 || longer <= significantDigits {
+		return digits(numerator), digits(denominator), nil
+	}
+	if top-bottom > decisiveDigitGap {
+		return saturated(), big.NewInt(1), nil
+	}
+	if bottom-top > decisiveDigitGap {
+		return big.NewInt(1), saturated(), nil
+	}
+	if longer > maxFractionDigits {
+		return nil, nil, refusal.New("wrong_type", fmt.Sprintf("a fraction has more than %d digits on a side", maxFractionDigits))
+	}
+	return exact(numerator), exact(denominator), nil
+}
+
 // digits reads a run of ASCII digits, saturated at 10^significantDigits past that many
 // significant digits; leading zeros are not significant. O(len(text)), so a measure of
 // thousands of digits costs no more than reading it.
 func digits(text string) *big.Int {
 	significant := strings.TrimLeft(text, "0")
 	if len(significant) > significantDigits {
-		return new(big.Int).Exp(big.NewInt(10), big.NewInt(significantDigits), nil)
+		return saturated()
 	}
-	value, ok := new(big.Int).SetString("0"+significant, 10)
+	return exact("0" + significant)
+}
+
+func saturated() *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(significantDigits), nil)
+}
+
+func exact(text string) *big.Int {
+	value, ok := new(big.Int).SetString(text, 10)
 	if !ok {
 		panic("units: digit run did not parse: " + text)
 	}

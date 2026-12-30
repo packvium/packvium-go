@@ -440,9 +440,8 @@ func (c *Container) Fabricate(achieved [3]int64) *Container {
 		sides[axis] = machine.grid(axis, achieved[axis])
 		outer[axis] = sides[axis] + machine.outerAllowance[axis]
 	}
-	area := SurfaceArea(sides)
 	cost := BoxCostMinorFor(machine.costPerSquareMetreMinor, c.spec.CostMinor, sides)
-	tare := PerSquareMetre(machine.tarePerSquareMetre, area)
+	tare := PerSquareMetre(machine.tarePerSquareMetre, SurfaceArea(sides))
 	tare.Add(tare, big.NewInt(c.spec.TareWeight.Ticks()))
 	fabricated := *c
 	fabricated.spec.InnerDimensions = MustDimensions(sides[0], sides[1], sides[2])

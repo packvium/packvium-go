@@ -21,7 +21,7 @@ func sceneRef() string {
 	if ref := os.Getenv("PACKVIUM_CONFORMANCE_REF"); ref != "" {
 		return ref
 	}
-	return "v1.14.1"
+	return "v1.15.0"
 }
 
 type beamCase struct {

@@ -62,7 +62,7 @@ func checkRequest(request map[string]interface{}) error {
 	if err := requireUniqueIDs(containers, "containers"); err != nil {
 		return err
 	}
-	if err := checkTotalWeight(items, containers); err != nil {
+	if err := checkTotalWeight(items, containers, unit); err != nil {
 		return err
 	}
 	if err := checkTotalMoney(items, containers, unit); err != nil {
@@ -1123,7 +1123,7 @@ func placedBox(box map[string]interface{}, at, unit string, room [3]*big.Int) er
 // checkTotalWeight holds every item's weight times its quantity, plus the heaviest tare, to
 // the weight ceiling: no container's gross weight can pass it. Every field has passed its
 // own rule. O(items + containers).
-func checkTotalWeight(items, containers []interface{}) error {
+func checkTotalWeight(items, containers []interface{}, unit string) error {
 	total := new(big.Int)
 	for _, raw := range items {
 		item := raw.(map[string]interface{})
@@ -1136,7 +1136,7 @@ func checkTotalWeight(items, containers []interface{}) error {
 	}
 	heaviest := new(big.Int)
 	for _, raw := range containers {
-		if tare := weightOf(raw.(map[string]interface{}), "tare_weight"); tare.Cmp(heaviest) > 0 {
+		if tare := heaviestTare(raw.(map[string]interface{}), unit); tare.Cmp(heaviest) > 0 {
 			heaviest = tare
 		}
 	}
@@ -1218,8 +1218,20 @@ func containerBilled(container map[string]interface{}, unit string) admission.Co
 		width, _ := parseLength(limit["width"], unit)
 		billed.OverhangLength, billed.OverhangWidth = length.Ticks(), width.Ticks()
 	}
-	billed.Tare = weightOf(container, "tare_weight").Int64()
+	billed.Tare = heaviestTare(container, unit).Int64()
 	return billed
+}
+
+// heaviestTare is the most one container of this type can weigh empty, in ticks: its declared
+// tare, and with a machine the board of its largest box as well. O(1).
+func heaviestTare(container map[string]interface{}, unit string) *big.Int {
+	declared := weightOf(container, "tare_weight")
+	machine, ok := container["made_to_measure"].(map[string]interface{})
+	if !ok {
+		return declared
+	}
+	return admission.LargestBoxTare(weightOf(machine, "tare_per_square_metre").Int64(), declared.Int64(),
+		sideTicks(container["inner_dimensions"], unit))
 }
 
 // containerMoney is a container that passed its rules as the money ceiling reads it: its

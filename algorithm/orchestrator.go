@@ -271,6 +271,8 @@ func (o *SolverOrchestrator) finishPortfolio(items []domain.ItemInstance, contai
 			TimeLimitReached: true})
 		finished = append(finished, result.StartRecord{ID: fallbackID, Started: true, Completed: true,
 			GlobalDeadlineReached: globalDeadline})
+	} else if cfg.EffortBudget() != nil {
+		o.finishBest(solutions, containers, cfg, deadline, len(preloaded))
 	}
 	return PortfolioRun{solutions, finished}
 }
@@ -617,16 +619,21 @@ func (o *SolverOrchestrator) acrossContainers(solver SingleContainerSolver, item
 	preloaded []*domain.PackedContainer) planOutcome {
 	_, defaultSelector := o.customSelector.(DefaultContainerSelector)
 	beam := cfg.ContainerPlanBeamWidth() > 1 && (o.customSelector == nil || defaultSelector)
-	selector := o.customSelector
-	if selector == nil {
-		selector = DefaultContainerSelector{}
-	}
-	planner := &containerPlanner{selector, o.reasons}
+	planner := o.planner()
 	opened, reached := openPreloaded(solver, preloaded, items, containers, cfg, stats, deadline)
 	if beam {
 		return planner.plans(solver, items, opened, reached, containers, cfg, stats, deadline)
 	}
 	return planner.greedy(solver, items, opened, reached, containers, cfg, stats, deadline)
+}
+
+// planner spreads one start's items across containers with the caller's selector, if any.
+func (o *SolverOrchestrator) planner() *containerPlanner {
+	selector := o.customSelector
+	if selector == nil {
+		selector = DefaultContainerSelector{}
+	}
+	return &containerPlanner{selector, o.reasons}
 }
 
 // openPreloaded fills every container holding fixed items, first, and keeps it whatever it

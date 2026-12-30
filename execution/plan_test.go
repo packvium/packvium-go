@@ -21,6 +21,7 @@ import (
 // the golden corpus cannot: alternatives, floats, unplaced items, injected orders, integers
 // past int64 and 2^53, keys outside the Basic Multilingual Plane and the characters a JSON
 // writer may treat specially. Since 1.13 a tick or a score entry must be an exact integer:
+// a whole float is that integer since 1.15 (whole_float_ticks). In 1.13
 // the two cases that fed int() a string, a float and a boolean tick now carry the integers
 // int() made of them, so their plans stand, and every case from error_float_ticks on was
 // produced by the 1.13.0 working tree. Since 1.13 a missing field is named by its path

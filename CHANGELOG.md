@@ -4,6 +4,19 @@ What changed in the Go module `github.com/packvium/packvium-go`, release by rele
 format follows [Keep a Changelog](https://keepachangelog.com/1.1.0/) and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.0]
+
+Answers every request the way Packvium 1.15.0 does in the other languages. No API change.
+
+- **Fixed:** an order whose `effort_budget` ran out is finished by one bounded step instead of left with units
+  behind.
+- **Fixed:** a fraction with more than 64 digits on a side is read as its value.
+- **Fixed:** commerce reads a `null` `tariffs`, `policy_rules` or `catalogs` as an absent section.
+- **Fixed:** five examples used an internal package. All of them now build in any module.
+- **Changed:** an execution plan reads `12.0` as 12.
+- **Changed:** the board of a made-to-measure box counts in the weight ceiling of 2^63 − 1 ticks. A
+  request past it is refused by name.
+
 ## [1.14.1]
 
 Answers every request the way Packvium 1.14.1 does in the other languages. No API change.

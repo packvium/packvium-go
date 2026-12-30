@@ -194,7 +194,7 @@ var weightFields = []string{"item.weight", "item.max_top_load", "container.tare_
 
 func init() {
 	for _, name := range []string{"item-side-whole-beyond-exact", "item-side-beyond-native-integers",
-		"item-side-vast-mixed-fraction", "item-side-vast-with-a-unit-suffix",
+		"item-length-fraction-far-longer-numerator", "item-side-vast-mixed-fraction", "item-side-vast-with-a-unit-suffix",
 		"item-side-5000-digits", "item-side-5000-digit-numerator", "item-length-json-number-1e21"} {
 		typedOnly[name] = beyondInt64
 	}
@@ -251,7 +251,7 @@ var differentOnPurpose = map[string]string{
 // skipped is pinned, so the skip set cannot grow without this line changing too: the
 // reference's 109 but the two units-length cases Go refuses alike on both paths, and the 42
 // typedOnly.
-const skipped = 200
+const skipped = 201
 
 type corpusCase struct {
 	name    string
@@ -262,7 +262,7 @@ func requestErrorCorpus(t *testing.T) []corpusCase {
 	t.Helper()
 	ref := os.Getenv("PACKVIUM_CONFORMANCE_REF")
 	if ref == "" {
-		ref = "v1.14.1"
+		ref = "v1.15.0"
 	}
 	content, err := exec.Command("git", "show", ref+":"+corpusPath).Output()
 	if err != nil {
