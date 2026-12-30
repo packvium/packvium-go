@@ -397,13 +397,23 @@ func checkTotalWeight(items []*domain.Item, containers []*domain.Container) erro
 	for _, item := range items {
 		total.Add(total, new(big.Int).Mul(big.NewInt(item.Weight().Ticks()), big.NewInt(item.Quantity())))
 	}
-	heaviest := int64(0)
+	heaviest := new(big.Int)
 	for _, container := range containers {
-		if tare := container.TareWeight().Ticks(); tare > heaviest {
+		if tare := heaviestTare(container); tare.Cmp(heaviest) > 0 {
 			heaviest = tare
 		}
 	}
-	return admission.TotalWeight(total, big.NewInt(heaviest))
+	return admission.TotalWeight(total, heaviest)
+}
+
+// heaviestTare is the declared tare, or with a machine its largest box's, as the JSON rules
+// read it. O(1).
+func heaviestTare(container *domain.Container) *big.Int {
+	declared, machine := container.TareWeight().Ticks(), container.MadeToMeasure()
+	if machine == nil {
+		return big.NewInt(declared)
+	}
+	return admission.LargestBoxTare(machine.TarePerSquareMetre(), declared, domain.Triple(container.InnerDimensions()))
 }
 
 // checkTotalMoney holds the most the containers the items can open could cost, then bill, to
@@ -437,7 +447,7 @@ func checkTotalBilledWeight(cfg *config.PackingConfig, items []*domain.Item, con
 	billed := make([]admission.ContainerBilled, len(containers))
 	for index, container := range containers {
 		billed[index] = admission.ContainerBilled{Quantity: container.Quantity(),
-			Inner: ticksOf(container.InnerDimensions()), Tare: container.TareWeight().Ticks()}
+			Inner: ticksOf(container.InnerDimensions()), Tare: heaviestTare(container).Int64()}
 		if outer := container.OuterDimensions(); outer != nil {
 			ticks := ticksOf(*outer)
 			billed[index].Outer = &ticks

@@ -21,6 +21,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -28,7 +29,6 @@ import (
 
 	"github.com/packvium/packvium-go/execution"
 	"github.com/packvium/packvium-go/execution/locks"
-	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/serialization"
 )
 
@@ -58,9 +58,8 @@ const requestJSON = `{
 var rule = strings.Repeat("=", 78)
 
 func main() {
-	decoded, err := jsonvalue.DecodeBytes([]byte(requestJSON))
-	check(err)
-	request := decoded.(object)
+	var request object
+	check(json.Unmarshal([]byte(requestJSON), &request))
 	result, err := serialization.Pack(request)
 	check(err)
 	plan, err := execution.BuildPlan(request, result, nil)

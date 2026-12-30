@@ -89,8 +89,17 @@ func Box(sideTicks [3]int64, where string) error {
 	return Enclosure(ticks, where)
 }
 
+// LargestBoxTare is what the largest box a machine cuts weighs empty: the declared tare plus
+// its board at rate ticks per square metre, rounded up. Weight grows with every side, so the
+// machine maximum bounds every box it cuts. O(1).
+func LargestBoxTare(rate, declaredTare int64, largest [3]int64) *big.Int {
+	tare := domain.PerSquareMetre(rate, domain.SurfaceArea(largest))
+	return tare.Add(tare, big.NewInt(declaredTare))
+}
+
 // TotalWeight holds every item's weight times its quantity, plus the heaviest tare, to
-// MaxWeightTicks: no container's gross weight can pass it. O(1).
+// MaxWeightTicks: no container's gross weight can pass it. A made-to-measure container's tare is
+// its largest box's. O(1).
 func TotalWeight(items, heaviestTare *big.Int) error {
 	if new(big.Int).Add(items, heaviestTare).Cmp(MaxWeightTicks) > 0 {
 		return domain.NewInvalidRequestError("above_maximum", "/items",

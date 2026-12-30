@@ -47,30 +47,19 @@ func loadDocument(document interface{}) (*Document, error) {
 	if err := requireKeys(payload, "document", nil, []string{"tariffs", "policy_rules", "catalogs"}); err != nil {
 		return nil, err
 	}
-	carriers, err := loadTariffs(present(payload, "tariffs"))
+	carriers, err := loadTariffs(orDefault(payload, "tariffs", []interface{}{}))
 	if err != nil {
 		return nil, err
 	}
-	policies, err := loadPolicyRules(present(payload, "policy_rules"))
+	policies, err := loadPolicyRules(orDefault(payload, "policy_rules", []interface{}{}))
 	if err != nil {
 		return nil, err
 	}
-	catalogs, err := loadCatalogs(present(payload, "catalogs"))
+	catalogs, err := loadCatalogs(orDefault(payload, "catalogs", []interface{}{}))
 	if err != nil {
 		return nil, err
 	}
 	return &Document{Carriers: carriers, Policies: policies, Catalogs: catalogs}, nil
-}
-
-// present reads a top-level section: absent means empty, but an explicit null is kept
-// so it is refused as "expected a list", exactly as the reference's payload.get(key, ())
-// does.
-func present(payload *Object, key string) interface{} {
-	value, found := payload.Get(key)
-	if !found {
-		return []interface{}{}
-	}
-	return value
 }
 
 // ------------------------------------------------------------------------------ tariffs

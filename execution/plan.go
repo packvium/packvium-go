@@ -413,13 +413,18 @@ func firstDifference(winner, loser []interface{}) (map[string]interface{}, error
 // exactInteger is a score entry or a coordinate in ticks, refused unless it is an exact
 // integer. The reference once took int() of it, which turned 12.7 into 12, "12.5" into an
 // unwrapped error and true into 1, so a malformed result produced a different reference
-// instead of a refusal. A whole float (12.0) is refused too: a result writes integers. The
+// instead of a refusal. A whole float (12.0) is that integer, because
+// JavaScript cannot tell the two apart once the text is parsed. The
 // message quotes the reference's str() of the value, as its repr does: text for a scalar
 // (nan and inf as Python spells them), the container notation otherwise. O(1).
 func exactInteger(value interface{}, what string) (interface{}, error) {
 	switch value.(type) {
 	case int, int64, *big.Int:
 		return value, nil
+	case float64:
+		if whole, ok := canonicaljson.Integer(value); ok {
+			return whole, nil
+		}
 	}
 	spelled, err := text(value)
 	if err != nil {
@@ -440,11 +445,13 @@ func scores(value interface{}) ([]interface{}, error) {
 	if !ok {
 		return nil, planError("score must be a list of exact integers")
 	}
-	entries := append([]interface{}(nil), list...)
-	for _, entry := range entries {
-		if _, err := exactInteger(entry, "score"); err != nil {
+	entries := make([]interface{}, len(list))
+	for index, entry := range list {
+		integer, err := exactInteger(entry, "score")
+		if err != nil {
 			return nil, err
 		}
+		entries[index] = integer
 	}
 	return entries, nil
 }

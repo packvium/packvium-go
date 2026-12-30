@@ -19,12 +19,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
 	"strings"
 
-	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/serialization"
 )
 
@@ -64,9 +64,8 @@ const requestJSON = `{
 }`
 
 func solve(change func(object)) object {
-	value, err := jsonvalue.DecodeBytes([]byte(requestJSON))
-	check(err)
-	request := value.(object)
+	var request object
+	check(json.Unmarshal([]byte(requestJSON), &request))
 	if change != nil {
 		change(request)
 	}

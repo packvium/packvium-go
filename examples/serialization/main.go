@@ -22,7 +22,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/packvium/packvium-go/internal/jsonvalue"
 	"github.com/packvium/packvium-go/serialization"
 )
 
@@ -59,9 +58,9 @@ const requestJSON = `{
 
 // request returns a fresh decoded copy, so each variant below edits its own document.
 func request() object {
-	value, err := jsonvalue.DecodeBytes([]byte(requestJSON))
-	check(err)
-	return value.(object)
+	var decoded object
+	check(json.Unmarshal([]byte(requestJSON), &decoded))
+	return decoded
 }
 
 func main() {
